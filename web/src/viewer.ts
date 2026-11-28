@@ -158,6 +158,7 @@ const terrain = new ViewerTerrain(air => {
 const hud = new ViewerHud({
   show(state) {
     shownHud = state;
+    control.showHotbar(state?.selected ?? null);
     syncIcons(state);
     hudRoot.hidden = !state;
     terrain.setBreaking(state?.breaking ?? null);
@@ -353,6 +354,9 @@ const feed = new ViewerFeed({
   outbound: () => {
     const outbound = control.outbound();
     return debug.requested() ? { ...outbound, d: 1 } : outbound;
+  },
+  settled() {
+    control.settled();
   },
   paired(secret) {
     pairing.paired(secret);
@@ -566,6 +570,7 @@ canvas.addEventListener("mousedown", event => {
   control.mouseDown(event.button);
 });
 document.addEventListener("mouseup", event => control.mouseUp(event.button));
+canvas.addEventListener("wheel", event => control.wheel(event, document.pointerLockElement === canvas), { passive: false });
 canvas.addEventListener("contextmenu", event => event.preventDefault());
 document.addEventListener("mousemove", event => {
   if (document.pointerLockElement === canvas) control.mouseMove(event.movementX, event.movementY);

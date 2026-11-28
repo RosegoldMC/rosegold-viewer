@@ -9,6 +9,7 @@ interface FeedEvents {
   status(status: FeedStatus): void;
   paired?(secret: string): void;
   outbound?(batchCursor: Cursor): Record<string, unknown> | null;
+  settled?(): void;
 }
 
 export type ChatResult = "sent" | "rejected" | "limited" | "failed";
@@ -16,7 +17,7 @@ type ChatJob = { grant: number; id: number; text: string; resolve(result: ChatRe
 
 type Authorization = { kind: "pairing" | "lease"; token: string };
 const authFailures = [401, 403, 404, 410];
-const visibleInterval = 60;
+export const VISIBLE_INTERVAL_MS = 60;
 const hiddenInterval = 1000;
 const requestTimeout = 6000;
 
@@ -102,7 +103,7 @@ export class ViewerFeed {
 
   private schedule(): void {
     if (!this.auth || this.pending || this.timer !== null) return;
-    const interval = this.hidden ? hiddenInterval : visibleInterval;
+    const interval = this.hidden ? hiddenInterval : VISIBLE_INTERVAL_MS;
     const start = Math.max(this.retryAt, this.lastStart + interval);
     this.timer = setTimeout(() => { void this.pull(); }, Math.max(0, Math.ceil(start - performance.now())));
   }
@@ -118,6 +119,7 @@ export class ViewerFeed {
     const pairing = auth.kind === "pairing";
 
     const job = pairing ? null : this.chatJob;
+    let carried = false;
     try {
       const headers: Record<string, string> = { Authorization: `Bearer ${auth.token}` };
       if (!pairing) headers["Content-Type"] = "application/json";
@@ -145,8 +147,10 @@ export class ViewerFeed {
         job.resolve(outcome);
         return;
       }
+      const body = pairing ? undefined : JSON.stringify({ ...this.cursor, ...this.events.outbound?.(this.cursor) });
+      carried = !pairing;
       const result = await this.request(pairing ? "/session" : "/next", {
-        method: "POST", headers, body: pairing ? undefined : JSON.stringify({ ...this.cursor, ...this.events.outbound?.(this.cursor) }),
+        method: "POST", headers, body,
         credentials: "omit", cache: "no-store", mode: "same-origin", redirect: "error",
         referrerPolicy: "same-origin", signal: active.signal,
       });
@@ -203,6 +207,7 @@ export class ViewerFeed {
     } finally {
       clearTimeout(timeout);
       this.pending = null;
+      if (carried && this.auth === auth) this.events.settled?.();
       this.schedule();
     }
   }

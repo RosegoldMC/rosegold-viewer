@@ -1,5 +1,5 @@
 import { SUPPORTED_KINDS } from "./entity-geometry.js";
-import { EntityLayer, loadEntityPack, type EntityPack } from "./entity-layer.js";
+import { EntityLayer, type EntityPack } from "./entity-layer.js";
 import { loadLocalSkin, type SkinPixels } from "./entity-skin.js";
 import type { EntitySnapshot } from "./wire.js";
 
@@ -7,6 +7,7 @@ const SPECIES = new Set<string>(SUPPORTED_KINDS);
 
 export interface EntitySink {
   replaceAll(rows: readonly EntitySnapshot[]): void;
+  setPack(pack: EntityPack | null): void;
 }
 
 export function toLayerEntities(rows: readonly EntitySnapshot[]): unknown[] {
@@ -45,17 +46,11 @@ async function decodePng(png: Uint8Array): Promise<SkinPixels> {
   }
 }
 
-export function createEntityPackLoader(): () => Promise<EntityPack | null> {
-  let pack: Promise<EntityPack | null> | null = null;
-  return () => pack ??= loadEntityPack({ fetch: (input, init) => fetch(input, init), createImageBitmap: (blob, options) => createImageBitmap(blob, options) })
-    .catch((): null => null);
-}
-
-export function createEntitySink(renderer: { setEntityLayer(layer: EntityLayer | null): void }, pack: () => Promise<EntityPack | null>): EntitySink {
+export function createEntitySink(renderer: { setEntityLayer(layer: EntityLayer | null): void }, pack: EntityPack | null): EntitySink {
   const layer = new EntityLayer({
     skinSource: key => loadLocalSkin({ fetch: (input, init) => fetch(input, init), decode: decodePng }, key),
   });
   renderer.setEntityLayer(layer);
-  void pack().then(loaded => { if (loaded) layer.setPack(loaded); });
-  return { replaceAll: rows => layer.replaceAll(toLayerEntities(rows)) };
+  if (pack) layer.setPack(pack);
+  return { replaceAll: rows => layer.replaceAll(toLayerEntities(rows)), setPack: next => layer.setPack(next) };
 }

@@ -24,7 +24,7 @@ Captioned in English: the script walks up to the placement surface and places a 
 
 **Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.**
 
-The code and documentation here are MIT licensed. The gameplay imagery above shows Minecraft content that belongs to its owners and is not covered by that license. See the [official Minecraft usage guidelines](https://www.minecraft.net/en-us/usage-guidelines).
+The code and documentation here are MIT licensed. The gameplay imagery above and the textures the viewer downloads are Minecraft content that belongs to its owners and is not covered by that license. Minecraft textures © Mojang. The oCd option uses "re-OCD pack v1.21.7" by disco and Sanhoshi. See the [official Minecraft usage guidelines](https://www.minecraft.net/en-us/usage-guidelines).
 
 ## Mount it on a bot
 
@@ -34,16 +34,16 @@ Add the shard to your bot's `shard.yml`:
 dependencies:
   rosegold-viewer:
     github: RosegoldMC/rosegold-viewer
-    version: ~> 0.3.0
+    version: ~> 0.4.0
 ```
 
-After `shards install`, require Rosegold first (`rosegold/26.1`, `rosegold/26.3`, or `rosegold`). If you already have a `bot`, call `viewer = RosegoldViewer.mount(bot, pack_directory: ENV["VIEWER_PACK"])` and then `viewer.enable` when you want to attach. For a reconnecting script, keep one host outside `Bot.run` and bind each new session to it: `pack_directory` points to the **prepared textures**, not a ZIP file.
+After `shards install`, require Rosegold first (`rosegold/26.1`, `rosegold/26.3`, or `rosegold`). If you already have a `bot`, call `viewer = RosegoldViewer.mount(bot)` and then `viewer.enable` when you want to attach. For a reconnecting script, keep one host outside `Bot.run` and bind each new session to it:
 
 ```crystal
 require "rosegold/26.3"
 require "rosegold-viewer"
 
-viewer = RosegoldViewer::Host.new(pack_directory: ENV["VIEWER_PACK"])
+viewer = RosegoldViewer::Host.new
 begin
   if STDOUT.tty? && (pairing = viewer.enable)
     puts "Viewer: #{pairing.url}"
@@ -67,7 +67,19 @@ Check **Remember me** when pairing to save the secret in this browser and pair a
 
 ## Where the textures come from
 
-Prepare a local pack from your own Minecraft Java client JAR for the version your bot uses. You can supply a resource-pack ZIP to override the client textures. The shard does not redistribute either input. After `shards install` and [installing the pack builder prerequisites](tools/README.md#build-a-local-viewer-pack), run this from your bot project:
+The viewer is textured out of the box. The browser downloads the pack for the bot's Minecraft version from [rosegold-viewer-packs](https://github.com/RosegoldMC/rosegold-viewer-packs) on jsDelivr, checks every file against a SHA-256 hash pinned in this shard, and keeps it in its cache for later visits. Nothing is downloaded by the bot, and nothing is embedded in the binary.
+
+Pick the art with `textures:`. `:vanilla` (the default) is Minecraft's own textures; `:ocd` is the "re-OCD pack v1.21.7" by disco and Sanhoshi layered over them:
+
+```crystal
+viewer = RosegoldViewer::Host.new(textures: :ocd)
+```
+
+The menu panel reports texture loading failures. If the renderer can't use the terrain atlas, blocks draw in flat colors. Missing entity or GUI textures only affect their own art.
+
+### Offline: a local pack
+
+To skip the CDN, build a pack from your own Minecraft Java client JAR and point `pack_directory` at it. The host then serves that pack itself and the browser makes no CDN requests. You can layer a resource-pack ZIP over the client textures. After `shards install` and [installing the pack builder prerequisites](tools/README.md#build-a-local-viewer-pack), run this from your bot project:
 
 ```sh
 crystal run lib/rosegold-viewer/tools/build-pack.cr -- /path/to/26.3.jar ./viewer-pack \
@@ -75,9 +87,9 @@ crystal run lib/rosegold-viewer/tools/build-pack.cr -- /path/to/26.3.jar ./viewe
 export VIEWER_PACK="$PWD/viewer-pack"
 ```
 
-Leave off `--resource-pack` to use textures from the client JAR alone. Choose a new output directory; the importer won't overwrite an existing pack. Pass `VIEWER_PACK` to the process that runs your bot.
+Then pass `pack_directory: ENV["VIEWER_PACK"]?` to `Host.new` or `RosegoldViewer.mount`. `pack_directory` points to the **prepared textures**, not a ZIP file. Leave off `--resource-pack` to use textures from the client JAR alone. Choose a new output directory; the importer won't overwrite an existing pack. A local pack must match the bot's Minecraft version.
 
-Node isn't needed on the bot: the browser app is compiled into the Crystal binary, and the host serves textures from the directory you select.
+Node isn't needed on the bot: the browser app is compiled into the Crystal binary.
 
 ## Archived captures
 

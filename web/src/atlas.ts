@@ -1,6 +1,7 @@
 import { isProtocol, type Protocol } from "./protocol.js";
 import type { ModelQuad } from "./block-models.js";
 import { LIQUID_SPRITES, type LiquidAnimations, type LiquidFrame } from "./liquid.js";
+import { readBounded } from "./pack-source.js";
 
 export const TILE_SIZE = 16;
 export const MAX_COLUMNS = 38;
@@ -274,36 +275,6 @@ export function lookupVariants(manifest: Manifest): (state: number) => number {
   return state => Number.isInteger(state) ? variants[state] ?? 0 : 0;
 }
 
-async function readBounded(response: Response, limit: number): Promise<Uint8Array> {
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const declared = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > limit) {
-    await response.body?.cancel();
-    throw new Error("Atlas file too large");
-  }
-  if (!response.body) return new Uint8Array(0);
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.length;
-    if (total > limit) {
-      await reader.cancel();
-      throw new Error("Atlas file too large");
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return bytes;
-}
-
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 function checkPngHeader(bytes: Uint8Array, width: number, height: number): void {
@@ -317,15 +288,14 @@ function checkPngHeader(bytes: Uint8Array, width: number, height: number): void 
 }
 
 export interface AtlasLoaderDeps {
-  fetch: typeof fetch;
+  file: (name: string) => Promise<Response>;
   createImageBitmap: (blob: Blob, options?: ImageBitmapOptions) => Promise<ImageBitmap>;
 }
 
-export async function loadAtlas(deps: AtlasLoaderDeps, base = "/local-pack/"): Promise<Atlas> {
-  const init: RequestInit = { method: "GET", credentials: "omit", cache: "no-store", redirect: "error" };
+export async function loadAtlas(deps: AtlasLoaderDeps): Promise<Atlas> {
   const [jsonBytes, pngBytes] = await Promise.all([
-    deps.fetch(`${base}atlas.json`, init).then(r => readBounded(r, MAX_JSON_BYTES)),
-    deps.fetch(`${base}atlas.png`, init).then(r => readBounded(r, MAX_PNG_BYTES)),
+    deps.file("atlas.json").then(r => readBounded(r, MAX_JSON_BYTES, "Atlas file")),
+    deps.file("atlas.png").then(r => readBounded(r, MAX_PNG_BYTES, "Atlas file")),
   ]);
   const manifest = parseManifest(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(jsonBytes)));
   checkPngHeader(pngBytes, manifest.columns * TILE_SIZE, manifest.rows * TILE_SIZE);
@@ -340,29 +310,6 @@ export async function loadAtlas(deps: AtlasLoaderDeps, base = "/local-pack/"): P
   return { protocol: manifest.protocol, image, columns: manifest.columns, rows: manifest.rows, breakStages: manifest.breakStages, itemIcons: manifest.itemIcons, itemBlocks: manifest.itemBlocks,
     animations: manifest.animations, meshes: manifest.meshes, tilesFor: lookupTiles(manifest), modelFor: lookupModels(manifest), variantFor: lookupVariants(manifest),
     ...registryLookups(manifest) };
-}
-
-export class ProtocolAtlas {
-  private selected: Protocol | null = null;
-  private loading: Promise<Atlas | null>;
-
-  constructor(private readonly load: () => Promise<Atlas | null>, private readonly show: (atlas: Atlas | null) => void) {
-    this.loading = this.fetch();
-  }
-
-  select(protocol: Protocol): void {
-    if (protocol === this.selected) return;
-    this.selected = protocol;
-    this.show(null);
-    const loading = this.loading = this.loading.then(atlas => atlas?.protocol === protocol ? atlas : this.fetch());
-    void loading.then(atlas => {
-      if (this.loading === loading) this.show(atlas?.protocol === protocol ? atlas : null);
-    });
-  }
-
-  private fetch(): Promise<Atlas | null> {
-    return this.load().catch(() => null);
-  }
 }
 
 function registryLookups(manifest: Manifest): Pick<Atlas, "nameFor" | "invisibleFor" | "registered"> {

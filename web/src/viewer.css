@@ -175,32 +175,37 @@ main:has(#menu-toggle:not([hidden]):focus-visible) #script-status { top: calc(ma
   .slot[aria-label]:hover::before { display: none; }
 }
 
-/* oCd pack sprites (private build only) */
 :root { --k: min(3px, calc((100vw - 16px) / 182)); }
-#hud::before { width: calc(15 * min(var(--k), 2px)); height: calc(15 * min(var(--k), 2px)); background: url(local-pack/gui/crosshair.png) center / 100% 100% no-repeat; image-rendering: pixelated; mix-blend-mode: difference; }
-#hud-stats { width: calc(182 * var(--k)); }
-#hud-stats .meter i { width: calc(9 * var(--k)); height: calc(9 * var(--k)); margin: 0 calc(-1 * var(--k)) 0 0; background-size: 100% 100%; }
-#hud-stats #hunger i { margin: 0 0 0 calc(-1 * var(--k)); }
-#hearts i, #hearts i[data-fill] { background-image: url(local-pack/gui/heart_full.png), url(local-pack/gui/heart_container.png); }
-#hearts i[data-fill="0"] { background-image: url(local-pack/gui/heart_container.png); }
-#hearts i[data-fill="1"] { background-image: url(local-pack/gui/heart_half.png), url(local-pack/gui/heart_container.png); }
-#hunger i[data-fill="0"] { background-image: url(local-pack/gui/food_empty.png); }
-#hunger i[data-fill="1"] { background-image: url(local-pack/gui/food_half.png), url(local-pack/gui/food_empty.png); }
-#hunger i[data-fill="2"] { background-image: url(local-pack/gui/food_full.png), url(local-pack/gui/food_empty.png); }
-#hud-slots { box-sizing: border-box; width: calc(182 * var(--k)); height: calc(22 * var(--k)); padding: calc(3 * var(--k)) 0 0 calc(3 * var(--k)); gap: calc(4 * var(--k)); grid-template-columns: repeat(9, calc(16 * var(--k))); grid-auto-rows: calc(16 * var(--k)); border: 0; box-shadow: none; background: url(local-pack/gui/hotbar.png) 0 0 / 100% 100% no-repeat; image-rendering: pixelated; justify-content: start; }
-#hud-slots li, #hud-slots li[aria-current] { width: calc(16 * var(--k)); height: calc(16 * var(--k)); aspect-ratio: auto; border: 0; outline: 0; box-shadow: none; background: none; overflow: visible; padding: 0; }
-#hud-slots li[aria-current]::before { content: ""; position: absolute; left: calc(-4 * var(--k)); top: calc(-4 * var(--k)); width: calc(24 * var(--k)); height: calc(23 * var(--k)); background: url(local-pack/gui/hotbar_selection.png) 0 0 / 100% 100% no-repeat; image-rendering: pixelated; z-index: 2; pointer-events: none; }
-#hud-slots .icon { inset: 0; width: 100%; height: 100%; }
-#hud-slots .count { z-index: 3; font-size: calc(5 * var(--k)); bottom: 0; right: calc(-0.5 * var(--k)); line-height: 1; }
-#hud-slots .key { display: none; }
-@media (max-width: 30rem) { #hud-slots .icon { inset: 0; top: 0; left: 0; width: 100%; height: 100%; transform: none; } #hud-slots .count { font-size: calc(5 * var(--k)); } }
+:where(:root[data-gui-crosshair]) #hud::before { width: calc(15 * min(var(--k), 2px)); height: calc(15 * min(var(--k), 2px)); background: var(--gui-crosshair) center / 100% 100% no-repeat; image-rendering: pixelated; mix-blend-mode: difference; }
+:where(:root[data-gui-hotbar]) #hud-stats { width: calc(182 * var(--k)); }
+:where(:root[data-gui-hearts]) #hud-stats #hearts i, :where(:root[data-gui-food]) #hud-stats #hunger i { width: calc(9 * var(--k)); height: calc(9 * var(--k)); margin: 0 calc(-1 * var(--k)) 0 0; background-size: 100% 100%; }
+:where(:root[data-gui-food]) #hud-stats #hunger i { margin: 0 0 0 calc(-1 * var(--k)); }
+:where(:root[data-gui-hearts]) #hearts i, :where(:root[data-gui-hearts]) #hearts i[data-fill] { background-image: var(--gui-heart_full), var(--gui-heart_container); }
+:where(:root[data-gui-hearts]) #hearts i[data-fill="0"] { background-image: var(--gui-heart_container); }
+:where(:root[data-gui-hearts]) #hearts i[data-fill="1"] { background-image: var(--gui-heart_half), var(--gui-heart_container); }
+:where(:root[data-gui-food]) #hunger i[data-fill="0"] { background-image: var(--gui-food_empty); }
+:where(:root[data-gui-food]) #hunger i[data-fill="1"] { background-image: var(--gui-food_half), var(--gui-food_empty); }
+:where(:root[data-gui-food]) #hunger i[data-fill="2"] { background-image: var(--gui-food_full), var(--gui-food_empty); }
+:where(:root:not([data-gui-hearts])) #hearts i { background: #c62828; box-shadow: inset 0 0 0 1px #000; }
+:where(:root:not([data-gui-hearts])) #hearts i[data-fill="1"] { background: linear-gradient(90deg, #c62828 50%, #3a3a3a 50%); }
+:where(:root:not([data-gui-hearts])) #hearts i[data-fill="0"] { background: #3a3a3a; }
+:where(:root:not([data-gui-food])) #hunger i { background: #a0642a; box-shadow: inset 0 0 0 1px #000; }
+:where(:root:not([data-gui-food])) #hunger i[data-fill="1"] { background: linear-gradient(270deg, #a0642a 50%, #3a3a3a 50%); }
+:where(:root:not([data-gui-food])) #hunger i[data-fill="0"] { background: #3a3a3a; }
+:where(:root[data-gui-hotbar]) #hud-slots { box-sizing: border-box; width: calc(182 * var(--k)); height: calc(22 * var(--k)); padding: calc(3 * var(--k)) 0 0 calc(3 * var(--k)); gap: calc(4 * var(--k)); grid-template-columns: repeat(9, calc(16 * var(--k))); grid-auto-rows: calc(16 * var(--k)); border: 0; box-shadow: none; background: var(--gui-hotbar) 0 0 / 100% 100% no-repeat; image-rendering: pixelated; justify-content: start; }
+:where(:root[data-gui-hotbar]) #hud-slots li, :where(:root[data-gui-hotbar]) #hud-slots li[aria-current] { width: calc(16 * var(--k)); height: calc(16 * var(--k)); aspect-ratio: auto; border: 0; outline: 0; box-shadow: none; background: none; overflow: visible; padding: 0; }
+:where(:root[data-gui-hotbar]) #hud-slots li[aria-current]::before { content: ""; position: absolute; left: calc(-4 * var(--k)); top: calc(-4 * var(--k)); width: calc(24 * var(--k)); height: calc(23 * var(--k)); background: var(--gui-hotbar_selection) 0 0 / 100% 100% no-repeat; image-rendering: pixelated; z-index: 2; pointer-events: none; }
+:where(:root[data-gui-hotbar]) #hud-slots .icon { inset: 0; width: 100%; height: 100%; }
+:where(:root[data-gui-hotbar]) #hud-slots .count { z-index: 3; font-size: calc(5 * var(--k)); bottom: 0; right: calc(-0.5 * var(--k)); line-height: 1; }
+:where(:root[data-gui-hotbar]) #hud-slots .key { display: none; }
+@media (max-width: 30rem) { :where(:root[data-gui-hotbar]) #hud-slots .icon { inset: 0; top: 0; left: 0; width: 100%; height: 100%; transform: none; } :where(:root[data-gui-hotbar]) #hud-slots .count { font-size: calc(5 * var(--k)); } }
 
 #inventory-panel { padding: 0.5rem; }
 #inventory-panel { background: #c6c6c6; }
-.slot, .slot:hover { border: 0; background: url(local-pack/gui/inventory.png) calc(var(--s, 2.25rem) * -7 / 18) calc(var(--s, 2.25rem) * -83 / 18) / calc(var(--s, 2.25rem) * 176 / 18) no-repeat; image-rendering: pixelated; }
-.slot:hover { filter: brightness(1.25); }
-.slot .icon { inset: 5.5%; width: 89%; height: 89%; }
-#carried { background-color: transparent; }
+:where(:root[data-gui-slots]) .slot, :where(:root[data-gui-slots]) .slot:hover { border: 0; background: var(--gui-inventory) calc(var(--s, 2.25rem) * -7 / 18) calc(var(--s, 2.25rem) * -83 / 18) / calc(var(--s, 2.25rem) * 176 / 18) no-repeat; image-rendering: pixelated; }
+:where(:root[data-gui-slots]) .slot:hover { filter: brightness(1.25); }
+:where(:root[data-gui-slots]) .slot .icon { inset: 5.5%; width: 89%; height: 89%; }
+:where(:root[data-gui-slots]) #carried { background-color: transparent; }
 
 #debug {
   position: absolute;
@@ -273,7 +278,7 @@ main:has(#menu-toggle:not([hidden]):focus-visible) #script-status { top: calc(ma
 #chat-form { display: flex; flex-direction: column; gap: 0.125rem; }
 #chat-input { width: 100%; box-sizing: border-box; padding: 0.375rem 0.5rem; font: inherit; color: var(--text); background: var(--page); border: 1px solid var(--border); border-radius: 0.25rem; }
 #chat-note { color: var(--warning); padding: 0 0.5rem; }
-#carried:not(.following) { background: url(local-pack/gui/inventory.png) calc(var(--s, 2.25rem) * -7 / 18) calc(var(--s, 2.25rem) * -83 / 18) / calc(var(--s, 2.25rem) * 176 / 18) no-repeat; image-rendering: pixelated; }
+:where(:root[data-gui-slots]) #carried:not(.following) { background: var(--gui-inventory) calc(var(--s, 2.25rem) * -7 / 18) calc(var(--s, 2.25rem) * -83 / 18) / calc(var(--s, 2.25rem) * 176 / 18) no-repeat; image-rendering: pixelated; }
 
 #touch, #touch-inventory, #close-inventory, #chat-actions { display: none; }
 body.touch #touch-inventory, body.touch #close-inventory { display: flex; }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { load } from "../scripts/load-for-test.mjs";
 
-const { ProtocolAtlas, loadAtlas, lookupInvisible, lookupModels, lookupNames, lookupTiles, lookupVariants, parseManifest } = load("atlas");
+const { loadAtlas, lookupInvisible, lookupModels, lookupNames, lookupTiles, lookupVariants, parseManifest } = load("atlas");
 
 const manifest = { protocol: 777, tileSize: 16, columns: 2, rows: 1, blocks: [{ min: 5, max: 6, faces: [0, 1, -1, -1, 0, 1] }] };
 
@@ -37,7 +37,7 @@ function pngHeader(width, height) {
 
 function deps({ json = manifest, png = pngHeader(32, 16), size = [32, 16], status = 200 } = {}) {
   return {
-    fetch: async url => url.endsWith(".json") ? new Response(JSON.stringify(json), { status }) : new Response(png, { status }),
+    file: async name => name.endsWith(".json") ? new Response(JSON.stringify(json), { status }) : new Response(png, { status }),
     createImageBitmap: async () => ({ width: size[0], height: size[1] }),
   };
 }
@@ -68,7 +68,7 @@ test("oversized chunked PNG is cancelled mid-stream", async () => {
     cancel() { cancelled = true; },
   });
   const base = deps();
-  await assert.rejects(loadAtlas({ ...base, fetch: async url => url.endsWith(".json") ? base.fetch(url) : new Response(body) }), /too large/);
+  await assert.rejects(loadAtlas({ ...base, file: async name => name.endsWith(".json") ? base.file(name) : new Response(body) }), /too large/);
   assert.equal(cancelled, true);
   assert.ok(pulls <= 4);
 });
@@ -208,47 +208,4 @@ test("rejects oversized or malformed local meshes and broken face bindings", () 
     ].map(bad => ({ ...meshPack, models: { ...meshPack.models, ...bad } })),
   ];
   for (const input of invalid) assert.throws(() => parseManifest(input), /atlas (mesh|quad)/);
-});
-
-test("re-pairing to another protocol in the same page refetches the atlas or falls back to untextured", async () => {
-  const settle = () => new Promise(resolve => setTimeout(resolve, 5));
-  let served = 777;
-  const fetched = [];
-  const shown = [];
-  const atlas = new ProtocolAtlas(() => {
-    fetched.push(served);
-    return loadAtlas(served === null ? deps({ status: 404 }) : deps({ json: { ...manifest, protocol: served } }));
-  }, loaded => shown.push(loaded?.protocol ?? null));
-  await settle();
-  assert.deepEqual(fetched, [777]);
-  assert.deepEqual(shown, []);
-
-  atlas.select(777);
-  await settle();
-  atlas.select(777);
-  await settle();
-  assert.deepEqual(fetched, [777]);
-  assert.deepEqual(shown, [null, 777]);
-
-  served = 775;
-  atlas.select(775);
-  await settle();
-  assert.deepEqual(fetched, [777, 775]);
-  assert.deepEqual(shown, [null, 777, null, 775]);
-
-  served = null;
-  atlas.select(777);
-  await settle();
-  assert.deepEqual(shown.slice(4), [null, null]);
-
-  served = 777;
-  atlas.select(775);
-  await settle();
-  assert.deepEqual(shown.slice(6), [null, null]);
-
-  served = 775;
-  atlas.select(777);
-  atlas.select(775);
-  await settle();
-  assert.deepEqual(shown.slice(8), [null, null, 775]);
 });

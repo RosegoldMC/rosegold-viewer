@@ -1,4 +1,4 @@
-import { loadAtlas, ProtocolAtlas, type Atlas } from "./atlas.js";
+import type { Atlas } from "./atlas.js";
 import { ViewerFeed, type ChatResult, type FeedStatus } from "./feed.js";
 import { TerrainRenderer } from "./renderer.js";
 import { ViewerControl } from "./viewer-control.js";
@@ -10,7 +10,9 @@ import type { ClickOp } from "./inventory.js";
 import { ViewerChat } from "./chat.js";
 import { TouchSurface, type Hold } from "./touch.js";
 import { ViewerTerrain } from "./viewer-terrain.js";
-import { createEntityPackLoader, createEntitySink } from "./entity-glue.js";
+import { createEntitySink, type EntitySink } from "./entity-glue.js";
+import { GUI_SPRITES } from "./pack-source.js";
+import { loadTexturePack, ProtocolPack, texturePackStatus, type PackLoadState, type TexturePack } from "./texture-pack.js";
 import { ViewerDebug } from "./viewer-debug.js";
 import { bindPairingForm } from "./pairing.js";
 import { packMismatchLabel, type Protocol } from "./protocol.js";
@@ -70,16 +72,45 @@ const carried = document.querySelector<HTMLElement>("#carried")!;
 let loadedAtlas: Atlas | null = null;
 let shownHud: Hud | null = null;
 let shownCue: TutorialCue | null = null;
-const atlas = new ProtocolAtlas(() => loadAtlas({ fetch: (input, init) => fetch(input, init), createImageBitmap: (blob, options) => createImageBitmap(blob, options) })
-  .catch((): null => {
-    console.warn("Block texture atlas could not be loaded; rendering terrain without textures.");
-    return null;
-  }), loaded => {
-  loadedAtlas = loaded;
+let texturePack: TexturePack | null = null;
+let textureLoadState: PackLoadState = "idle";
+let entitySink: EntitySink | null = null;
+
+function syncTextureStatus(): void {
+  textureStatus.value = texturePackStatus(texturePack, textureLoadState, active?.isTextured ?? false);
+  textureStatus.hidden = textureLoadState === "idle";
+}
+const GUI_FEATURES: Record<string, readonly string[]> = {
+  crosshair: ["crosshair"],
+  hearts: ["heart_container", "heart_full", "heart_half"],
+  food: ["food_empty", "food_full", "food_half"],
+  hotbar: ["hotbar", "hotbar_selection"],
+  slots: ["inventory"],
+};
+const packs = new ProtocolPack<TexturePack>((protocol, signal, previous) => loadTexturePack({
+  fetch: (input, init) => fetch(input, init),
+  createImageBitmap: (blob, options) => createImageBitmap(blob, options),
+  createObjectURL: blob => URL.createObjectURL(blob),
+  revokeObjectURL: url => URL.revokeObjectURL(url),
+}, protocol, signal, previous), (pack, state) => {
+  texturePack = pack;
+  textureLoadState = state;
+  loadedAtlas = pack?.atlas ?? null;
+  if (pack && pack.failures.length > 0) console.warn(`Texture pack incomplete: ${pack.failures.join("; ")}`);
+  const root = document.documentElement;
+  for (const name of GUI_SPRITES) {
+    const url = pack?.gui.get(name);
+    if (url) root.style.setProperty(`--gui-${name}`, `url("${url}")`);
+    else root.style.removeProperty(`--gui-${name}`);
+  }
+  for (const [feature, names] of Object.entries(GUI_FEATURES)) root.toggleAttribute(`data-gui-${feature}`, names.every(name => pack?.gui.has(name)));
+  entitySink?.setPack(pack?.entities ?? null);
   syncIcons(shownHud);
   drawItemIcon(cueIcon, loadedAtlas, shownCue?.item);
   inventoryView.setAtlas(loadedAtlas);
+  inventoryView.setArt(key => pack?.gui.get(key) ?? null);
   active?.setAtlas(loadedAtlas);
+  syncTextureStatus();
   syncMiningMeter();
 });
 
@@ -131,7 +162,6 @@ const labels: Record<FeedStatus, string> = {
 };
 
 let mismatch: { protocol: Protocol; packProtocol: number } | null = null;
-const entityPack = createEntityPackLoader();
 let active: TerrainRenderer | null = null;
 const terrain = new ViewerTerrain(air => {
   const renderer: TerrainRenderer = new TerrainRenderer(canvas, {
@@ -145,16 +175,16 @@ const terrain = new ViewerTerrain(air => {
       overlayDrawn = drawn;
       syncMiningMeter();
     },
-    onTextureStatus(textured) {
-      textureStatus.hidden = !textured;
+    onTextureStatus() {
+      syncTextureStatus();
       syncMiningMeter();
-      textureStatus.value = "Local texture pack loaded";
     },
   });
-  if (loadedAtlas) renderer.setAtlas(loadedAtlas);
   active = renderer;
+  if (loadedAtlas) renderer.setAtlas(loadedAtlas);
+  syncTextureStatus();
   return renderer;
-}, renderer => createEntitySink(renderer as TerrainRenderer, entityPack));
+}, renderer => entitySink = createEntitySink(renderer as TerrainRenderer, texturePack?.entities ?? null));
 const hud = new ViewerHud({
   show(state) {
     shownHud = state;
@@ -334,7 +364,7 @@ const debug = new ViewerDebug(
 );
 const feed = new ViewerFeed({
   apply(batch) {
-    if (batch.status === "ready") atlas.select(batch.protocol);
+    if (batch.status === "ready") packs.select(batch.protocol);
     if (batch.status === "pack_mismatch") mismatch = batch;
     terrain.apply(batch);
     hud.apply(batch);
@@ -367,6 +397,7 @@ const feed = new ViewerFeed({
     const attached = status !== "detached" && status !== "expired" && status !== "offline" && status !== "rejected";
     form.hidden = attached;
     if (!attached) control.reset();
+    if (!attached || status === "pairing") packs.detach();
     disconnect.hidden = !attached;
     menu.update(status);
     syncMenu();

@@ -65,6 +65,52 @@ describe RosegoldViewer::Host do
     end
   end
 
+  it "describes the CDN pack for the requested protocol and texture choice" do
+    {775_u32, 777_u32}.each do |protocol|
+      {RosegoldViewer::Textures::Vanilla, RosegoldViewer::Textures::Ocd}.each do |textures|
+        host = RosegoldViewer::Host.new(textures: textures)
+        pairing = host.enable.not_nil!
+        begin
+          response = get(pairing.url, "/pack.json?protocol=#{protocol}")
+          response.status_code.should eq 200
+          response.headers["Content-Type"].should eq "application/json"
+          response.body.should eq RosegoldViewer::PackIndex.source_json(protocol, textures)
+          JSON.parse(response.body)["base"].should eq "https://cdn.jsdelivr.net/gh/RosegoldMC/rosegold-viewer-packs@v1/#{protocol}/#{textures.key}/"
+          get(pairing.url, "/local-pack/atlas.png").status_code.should eq 404
+        ensure
+          host.disable
+        end
+      end
+    end
+  end
+
+  it "defaults to vanilla textures and answers unknown or malformed protocols as not found" do
+    host = RosegoldViewer.mount(Rosegold::Bot.new(Rosegold::Client.new("localhost")))
+    pairing = host.enable.not_nil!
+    begin
+      JSON.parse(get(pairing.url, "/pack.json?protocol=777").body)["source"].should eq "vanilla"
+      ["/pack.json", "/pack.json?protocol=776", "/pack.json?protocol=0777", "/pack.json?protocol=777&x=1", "/pack.json?protocol=abc"].each do |path|
+        get(pairing.url, path).status_code.should eq 404
+      end
+    ensure
+      host.disable
+    end
+  end
+
+  it "points every protocol at the local pack when a pack directory is set" do
+    with_temp_dir do |dir|
+      File.write(File.join(dir, "atlas.png"), png_bytes)
+      host = RosegoldViewer::Host.new(textures: :ocd, pack_directory: dir)
+      pairing = host.enable.not_nil!
+      begin
+        {775, 777}.each { |protocol| get(pairing.url, "/pack.json?protocol=#{protocol}").body.should eq %({"local":"/local-pack/"}) }
+        get(pairing.url, "/local-pack/atlas.png").status_code.should eq 200
+      ensure
+        host.disable
+      end
+    end
+  end
+
   it "requires the pairing secret for sessions" do
     host = RosegoldViewer::Host.new
     pairing = host.enable.not_nil!

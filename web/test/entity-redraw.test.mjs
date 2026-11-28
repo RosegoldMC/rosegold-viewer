@@ -47,7 +47,7 @@ const row = (id, x = 0) => ({ id, position: [x, 0, 3], species: "cow", yaw: 0, p
 test("a static scene wakes for the first entity, redraws empty on removal, then goes idle", async t => {
   const h = harness(t);
   const renderer = new TerrainRenderer(h.canvas, { airStateIds: [0] });
-  const sink = createEntitySink(renderer, async () => pack);
+  const sink = createEntitySink(renderer, pack);
   await new Promise(r => setTimeout(r, 0));
   renderer.setPose([0, 1, 0], [0, 0, 1], 0);
   h.pump();

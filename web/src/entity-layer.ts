@@ -4,6 +4,7 @@ import type { Vec3 } from "./camera.js";
 import { emitModel, shade, type ModelKind, type Rect, type Sink, type TextureName } from "./entity-geometry.js";
 import { defaultSkinName, normalizeSkin, SKIN_SIZE, type SkinPixels } from "./entity-skin.js";
 import { EntityStore, type DrawnEntity } from "./entity-state.js";
+import { readBounded } from "./pack-source.js";
 
 export type { EntityState } from "./entity-state.js";
 
@@ -27,15 +28,8 @@ export interface EntityPack {
 }
 
 export interface EntityPackDeps {
-  fetch: typeof fetch;
+  file: (name: string) => Promise<Response>;
   createImageBitmap: (blob: Blob, options?: ImageBitmapOptions) => Promise<ImageBitmap>;
-}
-
-async function bounded(response: Response, limit: number): Promise<Uint8Array> {
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.length > limit) throw new Error("Entity pack file too large");
-  return bytes;
 }
 
 export function parsePack(value: unknown): { width: number; height: number; rects: Map<string, Rect> } {
@@ -54,11 +48,10 @@ export function parsePack(value: unknown): { width: number; height: number; rect
   return { width, height, rects };
 }
 
-export async function loadEntityPack(deps: EntityPackDeps, base = "/local-pack/"): Promise<EntityPack> {
-  const init: RequestInit = { method: "GET", credentials: "omit", cache: "no-store", redirect: "error" };
+export async function loadEntityPack(deps: EntityPackDeps): Promise<EntityPack> {
   const [json, png] = await Promise.all([
-    deps.fetch(`${base}entities.json`, init).then(r => bounded(r, 16 * 1024)),
-    deps.fetch(`${base}entities.png`, init).then(r => bounded(r, 512 * 1024)),
+    deps.file("entities.json").then(r => readBounded(r, 16 * 1024, "Entity pack file")),
+    deps.file("entities.png").then(r => readBounded(r, 512 * 1024, "Entity pack file")),
   ]);
   const { width, height, rects } = parsePack(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(json)));
   const image = await deps.createImageBitmap(new Blob([png as BlobPart], { type: "image/png" }), { premultiplyAlpha: "none", colorSpaceConversion: "none" });

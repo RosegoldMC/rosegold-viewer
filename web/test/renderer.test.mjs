@@ -3,6 +3,7 @@ import test from "node:test";
 import { load } from "../scripts/load-for-test.mjs";
 
 const { TerrainRenderer } = load("renderer");
+const { texturePackStatus } = load("texture-pack");
 
 function fakeCanvas(t) {
   const frames = new Map(), uploads = [], draws = [], deleted = [], enabled = new Set();
@@ -52,7 +53,7 @@ function fakeCanvas(t) {
   }
   const canvas = Object.assign(new EventTarget(), { clientWidth: 320, clientHeight: 240, getContext: () => gl });
   return {
-    canvas, uploads, deleted, offsets, blends, enabledAttribs: () => attribs, enabledCaps: () => enabled, get depthWrite() { return depthWrite; }, scales, sources, get depthFunc() { return depthFunc; }, frames, uniforms, pointers, liquidFrames, timers,
+    canvas, gl, uploads, deleted, offsets, blends, enabledAttribs: () => attribs, enabledCaps: () => enabled, get depthWrite() { return depthWrite; }, scales, sources, get depthFunc() { return depthFunc; }, frames, uniforms, pointers, liquidFrames, timers,
     setLost(value) {
       lost = value;
       canvas.dispatchEvent(new Event(value ? "webglcontextlost" : "webglcontextrestored", { cancelable: true }));
@@ -154,19 +155,30 @@ test("textured mode is reported only after upload; overlays stay untextured; con
   renderer.setPose([2, 2, 2], [0, 0, 1], 0);
   renderer.replaceSection([0, 0, 0], states);
   renderer.setPaths([{ name: "p", color: 0xffffff, points: [[1, 1, 1], [2, 2, 2]] }]);
-  assert.deepEqual(flags, []);
+  const pack = { kind: "vanilla", atlas, failures: [] };
+  const menuStatus = () => texturePackStatus(pack, "settled", renderer.isTextured);
+  scene.gl.getError = () => 0x0505;
+  renderer.setAtlas(atlas);
+  assert.deepEqual(flags, [], "initial upload failure leaves the renderer untextured");
+  assert.match(menuStatus(), /WebGL.*Terrain is untextured/);
+  assert.equal(scene.draw()[0][5], 0);
+
+  scene.gl.getError = () => 0;
   renderer.setAtlas(atlas);
   assert.deepEqual(flags, [true]);
+  assert.match(menuStatus(), /loaded from cdn\.jsdelivr\.net/);
   const draws = scene.draw();
   assert.equal(draws[0][5], 1);
   assert.equal(draws[1][5], 0, "path overlay is untextured");
   assert.equal(scene.pointers.some(([index]) => index >= 2), true);
-  const texturedMesh = scene.uploads.find(u => u.data.length === 576).data;
+  const texturedMesh = scene.uploads.findLast(u => u.data.length === 576).data;
   assert.deepEqual([...texturedMesh.subarray(11, 13)], [0, 0]);
   scene.setLost(true);
   assert.deepEqual(flags, [true, false]);
+  assert.match(menuStatus(), /WebGL.*Terrain is untextured/);
   scene.setLost(false);
   assert.deepEqual(flags, [true, false, true]);
+  assert.match(menuStatus(), /loaded from cdn\.jsdelivr\.net/);
   renderer.dispose();
 });
 

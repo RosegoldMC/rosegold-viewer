@@ -2,7 +2,7 @@ require "rosegold/26.3"
 require "../src/rosegold-viewer"
 
 # Usage: crystal run examples/minimal_bot.cr [-- --intervene]
-# Set VIEWER_PACK to a locally built pack directory for textures; without it the viewer is untextured.
+# Textures come from cdn.jsdelivr.net; set VIEWER_PACK to a locally built pack directory to serve one instead.
 # The viewer starts only on an interactive terminal, and --intervene lets its operator take over the script.
 intervene = ARGV.includes?("--intervene")
 viewer = RosegoldViewer::Host.new(pack_directory: ENV["VIEWER_PACK"]?)

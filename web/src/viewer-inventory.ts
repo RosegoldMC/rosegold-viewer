@@ -56,7 +56,7 @@ export class InventoryView {
   private touching = false;
   private pointer: { x: number; y: number } | null = null;
 
-  constructor(private readonly root: HTMLElement, private readonly cursor: HTMLElement, private readonly hint: HTMLElement, private readonly events: InventoryEvents, private readonly art: (key: string) => string | null = key => `local-pack/gui/${key}.png`) {
+  constructor(private readonly root: HTMLElement, private readonly cursor: HTMLElement, private readonly hint: HTMLElement, private readonly events: InventoryEvents, private art: (key: string) => string | null = () => null) {
     root.addEventListener("contextmenu", event => event.preventDefault());
     document.addEventListener?.("pointermove", event => this.track(event));
     document.addEventListener?.("pointerdown", event => {
@@ -120,6 +120,13 @@ export class InventoryView {
   setAtlas(atlas: Atlas | null): void {
     this.atlas = atlas;
     if (this.shown) this.show(this.shown);
+  }
+
+  setArt(art: (key: string) => string | null): void {
+    this.art = art;
+    const shown = this.shown;
+    this.shown = null;
+    if (shown) this.show(shown);
   }
 
   hide(): void {

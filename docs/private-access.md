@@ -15,9 +15,11 @@ tls = RosegoldViewer::HTTPS.new(
   certificate_chain: ENV["VIEWER_CERTIFICATE_CHAIN"],
   private_key: ENV["VIEWER_PRIVATE_KEY"],
 )
-viewer = RosegoldViewer::Host.new(https: tls, pack_directory: ENV["VIEWER_PACK"])
+viewer = RosegoldViewer::Host.new(https: tls)
 ```
 
 Bind the host to the bot and enable it as in the [mounting example](getting-started.html#3-mount-it-on-your-bot). Open the HTTPS URL on the phone and enter the separate pairing secret. Keep the private key on the host and keep pairing secrets out of URLs, logs, and recordings.
+
+The phone's browser downloads textures from cdn.jsdelivr.net, so it needs internet access as well as a route to the bot. To keep it off the internet, pass a local `pack_directory`. Pack files under `/local-pack/` are served without the pairing secret to anyone who can reach the host, so only use a pack you're comfortable showing to everyone on that network.
 
 If the page doesn't load, check the phone's network route, DNS, and certificate before debugging pairing. If it loads but offers no manual controls, check whether the script gave intervention permission. You don't need a public port forward or a hosted demo for either step.

@@ -19,7 +19,7 @@ module RosegoldViewer
     private MAX_RESPONSE_BYTES   = 1024 * 1024
     private MAX_CONTENT_TYPE     = 128
     private MAX_POSTS_PER_SECOND =  20
-    private CSP                  = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+    private CSP                  = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self' https://cdn.jsdelivr.net; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
 
     record Reply, status : HTTP::Status = HTTP::Status::OK, body : String | Bytes = "", content_type : String = "text/plain; charset=utf-8"
 

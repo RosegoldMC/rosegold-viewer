@@ -1,5 +1,7 @@
 # Build a local viewer pack
 
+The viewer downloads vanilla or oCd textures from jsDelivr by default. Build a local pack when the browser can't reach the CDN, or to use your own resource pack.
+
 You'll need Crystal, libpng development files, and a Minecraft Java 26.1, 26.1.1 or 26.1.2 (protocol 775) or 26.3 (protocol 777) client JAR. Use the version your bot connects with. Look for `versions/26.1.2/26.1.2.jar` (or the 26.1 or 26.1.1 equivalent) or `versions/26.3/26.3.jar` in your launcher's game folder. The server JAR doesn't have the textures. The builder reads the JAR as a ZIP and doesn't run Java or contact any servers.
 
 Install `pkg-config` and `libpng-dev` on Debian or Ubuntu, or `pkg-config` and `libpng` with Homebrew on macOS. These are for the pack builder, not the viewer host. From a bot project that has this shard installed, run:
@@ -31,4 +33,16 @@ crystal spec tools/spec
 
 The tests generate their own images and ZIPs. They don't need a Minecraft installation or a resource pack.
 
-`states-26.1.json` and `states-26.3.json` record protocol state IDs, property order, and opaque/invisible flags. They contain no model selections or texture bindings. The builder writes those to your local `atlas.json` with the geometry it reads from your JAR and optional ZIP. The shard does not distribute that model data or artwork. Only serve a generated pack where you have permission to share its contents.
+`states-26.1.json` and `states-26.3.json` record protocol state IDs, property order, and opaque/invisible flags. They contain no model selections or texture bindings. The builder writes those to your local `atlas.json` with the geometry it reads from your JAR and optional ZIP. The shard does not embed models or artwork. By default, the browser downloads them from the packs repository through jsDelivr. Only serve a generated pack where you have permission to share its contents.
+
+## Pack index
+
+`pack-index.cr` regenerates `src/rosegold_viewer/pack_index.cr`, the CDN hashes the viewer pins, from the `manifest.json` of [rosegold-viewer-packs](https://github.com/RosegoldMC/rosegold-viewer-packs):
+
+```sh
+crystal run tools/pack-index.cr -- /path/to/rosegold-viewer-packs/manifest.json v1
+crystal run tools/pack-index.cr -- /path/to/rosegold-viewer-packs/manifest.json v1 --check
+ROSEGOLD_VIEWER_PACKS_MANIFEST=/path/to/rosegold-viewer-packs/manifest.json crystal spec spec/pack_index_spec.cr
+```
+
+Use the manifest from the tag you're pinning. The numeric version in the manifest must match the tag (`1` for `v1`). The first command writes the index, `--check` fails if the pinned tag or hashes differ, and the spec compares the pinned hashes with the manifest.

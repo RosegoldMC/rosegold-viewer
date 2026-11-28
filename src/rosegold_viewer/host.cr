@@ -2,6 +2,7 @@ require "crypto/subtle"
 require "json"
 require "random/secure"
 require "./pack"
+require "./textures"
 require "./pull_request"
 
 module RosegoldViewer
@@ -46,10 +47,11 @@ module RosegoldViewer
     @pack : Pack?
     @generation : Generation?
 
-    # *pack_directory* is a locally supplied, already-built texture pack (see `Pack`); without it the
-    # viewer serves untextured placeholders. *https* is required to expose the viewer beyond loopback.
-    def initialize(@lease_timeout : Time::Span = 15.seconds, *, @https : HTTPS? = nil, pack_directory : String? = nil,
-                   @port : Int32? = nil, @secret : String? = nil)
+    # *textures* picks the pack that viewer browsers download from cdn.jsdelivr.net, checked against
+    # pinned SHA-256 hashes. *pack_directory* is a locally built pack (see `Pack`) served from this host
+    # instead, with no CDN request. *https* is required to expose the viewer beyond loopback.
+    def initialize(@lease_timeout : Time::Span = 15.seconds, *, @https : HTTPS? = nil, @textures : Textures = :vanilla,
+                   pack_directory : String? = nil, @port : Int32? = nil, @secret : String? = nil)
       raise ArgumentError.new("Lease timeout must be positive") unless @lease_timeout.positive?
       if port = @port
         raise ArgumentError.new("Port must be in 1..65535") unless (1..65535).includes?(port)
@@ -169,11 +171,19 @@ module RosegoldViewer
       when {"POST", "/chat"}
         send_chat(generation, request)
       else
+        if request.method == "GET" && (protocol = /\A\/pack\.json\?protocol=([1-9][0-9]{0,4})\z/.match(request.resource))
+          return pack_source(protocol[1].to_u32)
+        end
         if request.method == "GET" && (skin = /\A\/local-pack\/skins\/([0-9a-f]{64})\.png\z/.match(request.resource)) && (bytes = @feed.skin_asset(skin[1]))
           return Reply.new(body: bytes, content_type: "image/png")
         end
         Reply.new(:not_found)
       end
+    end
+
+    private def pack_source(protocol : UInt32) : Reply
+      json = @pack ? %({"local":"/local-pack/"}) : PackIndex.source_json(protocol, @textures)
+      json ? Reply.new(body: json, content_type: "application/json") : Reply.new(:not_found)
     end
 
     private def pair(generation : Generation, request : Request) : Reply

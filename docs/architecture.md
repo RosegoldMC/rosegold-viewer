@@ -10,13 +10,23 @@ The browser doesn't log into Minecraft. Your Crystal bot holds the game connecti
 
 Rosegold receives the server's packets and updates the bot's world. The shard's feed reads that state and sends terrain, entity and HUD updates to a paired browser. The TypeScript frontend uses bounded HTTP polling: `/session` pairs the browser and `/next` requests the next batch. No relay service or WebSocket server is required.
 
-The browser builds geometry and draws it directly with WebGL 2. The terrain atlas supplies block faces and item icons. Separate entity textures and GUI sprites supply the animals and inventory UI. The host serves the prepared pack locally; no client JAR or resource-pack ZIP needs to be uploaded. The renderer supports selected block and entity models, not every feature of a vanilla client or every custom resource pack.
+The browser builds geometry and draws it directly with WebGL 2. The terrain atlas supplies block faces and item icons. Separate entity textures and GUI sprites supply the animals and inventory UI. The browser fetches them from one pack source and no client JAR or resource-pack ZIP needs to be uploaded. The renderer supports selected block and entity models, not every feature of a vanilla client or every custom resource pack.
 
-## Texture pack direction
+## Where packs come from
 
-Vanilla textures are the base layer. Prepare them from your local client JAR, then apply a resource-pack ZIP for the textures it replaces. Missing textures in the overlay use the vanilla base. The prepared assets belong to the viewer host, not the bot script.
+Once the feed reports the bot's protocol, the browser asks the host for `/pack.json?protocol=<n>`. Without a `pack_directory`, the answer names the chosen pack (`vanilla` or `ocd`) in [rosegold-viewer-packs](https://github.com/RosegoldMC/rosegold-viewer-packs) at tag `v1` on jsDelivr, with the SHA-256 of every file. The browser fetches each file with subresource integrity, no credentials, no referrer, and no redirects, so a changed byte is rejected before it's decoded. The tag is immutable, so jsDelivr serves the files with long-lived cache headers and a reload comes from the browser cache. GUI sprites become blob URLs only after they pass that check.
 
-Longer term, we'd like a pack picker where an operator can upload a resource-pack ZIP, switch packs, or go back to vanilla. oCd is a candidate for a ready-to-select preset. Bundling or hosting it depends on permission for the specific edition and port. Browser uploads and a built-in oCd pack aren't part of the current local import flow.
+With a `pack_directory`, `/pack.json` points at `/local-pack/` and the host serves that directory instead. The page's content security policy allows connections to cdn.jsdelivr.net and images from blob URLs; player skins are always served by the host.
+
+`src/rosegold_viewer/pack_index.cr` holds the pinned hashes. It's generated from the packs repo's `manifest.json`:
+
+```sh
+crystal run tools/pack-index.cr -- /path/to/rosegold-viewer-packs/manifest.json v1
+```
+
+Add `--check` to fail instead of writing when the file is stale. A rebuilt pack gets a new tag in the packs repo, then a regenerated index here.
+
+Minecraft textures © Mojang. The oCd packs overlay "re-OCD pack v1.21.7" by disco and Sanhoshi on the vanilla textures.
 
 ## Showing what the script intends to do
 
@@ -30,4 +40,4 @@ Pairing gives the browser a view, not permission to move. When the script permit
 
 ## Build and runtime
 
-Crystal and Shards build the host into the bot. Node and npm are frontend contributor tools: they compile TypeScript and rebuild the HTML, CSS, and JavaScript in `web/dist/`. The Crystal compiler embeds those three files, so changing frontend source requires rebuilding the bundle and then the bot. Preparing a texture pack is a separate local step; changing packs does not require rebuilding the JavaScript.
+Crystal and Shards build the host into the bot. Node and npm are frontend contributor tools: they compile TypeScript and rebuild the HTML, CSS, and JavaScript in `web/dist/`. The Crystal compiler embeds those three files, so changing frontend source requires rebuilding the bundle and then the bot. Building a local texture pack is a separate step; changing packs does not require rebuilding the JavaScript.

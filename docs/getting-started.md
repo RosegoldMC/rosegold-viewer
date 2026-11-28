@@ -1,6 +1,6 @@
 ---
 title: Getting started
-description: Add Rosegold Viewer to a Crystal bot, build a local texture pack, and open the viewer.
+description: Add Rosegold Viewer to a Crystal bot, pick its textures, and open the viewer.
 ---
 
 # Getting started
@@ -15,14 +15,16 @@ In your bot's `shard.yml`:
 dependencies:
   rosegold-viewer:
     github: RosegoldMC/rosegold-viewer
-    version: ~> 0.3.0
+    version: ~> 0.4.0
 ```
 
 Then run `shards install`.
 
-## 2. Build a texture pack
+## 2. Pick the textures
 
-The viewer draws from a pack you prepare locally. Use your own Minecraft Java 26.1.x (26.1 through 26.1.2) or 26.3 client JAR from the launcher's `versions` folder, such as `versions/26.1.2/26.1.2.jar` or `versions/26.3/26.3.jar`. The pack must match the bot's connection version. The shard doesn't redistribute textures.
+By default the browser downloads vanilla Minecraft textures for the bot's version from cdn.jsdelivr.net and checks each file against a hash pinned in the shard. Pass `textures: :ocd` to `Host.new` or `RosegoldViewer.mount` for the "re-OCD pack v1.21.7" by disco and Sanhoshi instead. Minecraft textures © Mojang.
+
+If the browser can't reach the CDN, build a local pack instead. Use your own Minecraft Java 26.1.x (26.1 through 26.1.2) or 26.3 client JAR from the launcher's `versions` folder, such as `versions/26.1.2/26.1.2.jar` or `versions/26.3/26.3.jar`. The pack must match the bot's connection version.
 
 ```sh
 crystal run lib/rosegold-viewer/tools/build-pack.cr -- /path/to/26.3.jar ./viewer-pack
@@ -31,7 +33,7 @@ export VIEWER_PACK="$PWD/viewer-pack"
 
 To override textures with a resource pack, add `--resource-pack /path/to/resource-pack.zip`. Choose a new output directory, because the builder won't overwrite an existing pack. `VIEWER_PACK` must point at that directory, not at a ZIP file.
 
-The builder needs `pkg-config` and libpng development files (`libpng-dev` on Debian or Ubuntu, `libpng` with Homebrew). See the [pack builder notes](https://github.com/RosegoldMC/rosegold-viewer/blob/main/tools/README.md#build-a-local-viewer-pack) for what it converts and what falls back. Without a pack the viewer still runs, untextured.
+The builder needs `pkg-config` and libpng development files (`libpng-dev` on Debian or Ubuntu, `libpng` with Homebrew). See the [pack builder notes](https://github.com/RosegoldMC/rosegold-viewer/blob/main/tools/README.md#build-a-local-viewer-pack) for what it converts and what falls back. Pass `pack_directory: ENV["VIEWER_PACK"]?` to use the local pack; the browser then makes no CDN requests. If no textures load, the viewer still runs in flat colors and the menu panel says why.
 
 ## 3. Mount it on your bot
 
@@ -43,7 +45,7 @@ For 26.1, use `require "rosegold/26.1"` or keep your existing `require "rosegold
 require "rosegold/26.3"
 require "rosegold-viewer"
 
-viewer = RosegoldViewer::Host.new(pack_directory: ENV["VIEWER_PACK"])
+viewer = RosegoldViewer::Host.new(pack_directory: ENV["VIEWER_PACK"]?)
 begin
   if STDOUT.tty? && (pairing = viewer.enable)
     puts "Viewer: #{pairing.url}"
@@ -58,7 +60,7 @@ ensure
 end
 ```
 
-Keep one host outside `Bot.run` and bind each new session to it, so the viewer survives reconnects. If you already have a single `bot`, `RosegoldViewer.mount(bot, pack_directory: ENV["VIEWER_PACK"])` returns a bound host that you start with `viewer.enable`.
+Keep one host outside `Bot.run` and bind each new session to it, so the viewer survives reconnects. If you already have a single `bot`, `RosegoldViewer.mount(bot)` returns a bound host that you start with `viewer.enable`.
 
 The example prints the pairing details only on an interactive terminal, so the secret doesn't end up in a log. You can also call `viewer.enable` later in the script. The host listens on loopback by default.
 

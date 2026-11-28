@@ -234,6 +234,10 @@ export class TerrainRenderer {
     this.onBreakingDrawn?.(value);
   }
 
+  get isTextured(): boolean {
+    return this.textured;
+  }
+
   setAtlas(atlas: Atlas | null): void {
     if (this.disposed) return;
     this.atlas = atlas;

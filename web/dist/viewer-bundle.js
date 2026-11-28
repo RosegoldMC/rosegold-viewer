@@ -3,7 +3,6 @@ const modules = {
   "./viewer.js": (require, exports) => {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-const atlas_js_1 = require("./atlas.js");
 const feed_js_1 = require("./feed.js");
 const renderer_js_1 = require("./renderer.js");
 const viewer_control_js_1 = require("./viewer-control.js");
@@ -13,6 +12,8 @@ const chat_js_1 = require("./chat.js");
 const touch_js_1 = require("./touch.js");
 const viewer_terrain_js_1 = require("./viewer-terrain.js");
 const entity_glue_js_1 = require("./entity-glue.js");
+const pack_source_js_1 = require("./pack-source.js");
+const texture_pack_js_1 = require("./texture-pack.js");
 const viewer_debug_js_1 = require("./viewer-debug.js");
 const pairing_js_1 = require("./pairing.js");
 const protocol_js_1 = require("./protocol.js");
@@ -69,16 +70,48 @@ const carried = document.querySelector("#carried");
 let loadedAtlas = null;
 let shownHud = null;
 let shownCue = null;
-const atlas = new atlas_js_1.ProtocolAtlas(() => (0, atlas_js_1.loadAtlas)({ fetch: (input, init) => fetch(input, init), createImageBitmap: (blob, options) => createImageBitmap(blob, options) })
-    .catch(() => {
-    console.warn("Block texture atlas could not be loaded; rendering terrain without textures.");
-    return null;
-}), loaded => {
-    loadedAtlas = loaded;
+let texturePack = null;
+let textureLoadState = "idle";
+let entitySink = null;
+function syncTextureStatus() {
+    textureStatus.value = (0, texture_pack_js_1.texturePackStatus)(texturePack, textureLoadState, active?.isTextured ?? false);
+    textureStatus.hidden = textureLoadState === "idle";
+}
+const GUI_FEATURES = {
+    crosshair: ["crosshair"],
+    hearts: ["heart_container", "heart_full", "heart_half"],
+    food: ["food_empty", "food_full", "food_half"],
+    hotbar: ["hotbar", "hotbar_selection"],
+    slots: ["inventory"],
+};
+const packs = new texture_pack_js_1.ProtocolPack((protocol, signal, previous) => (0, texture_pack_js_1.loadTexturePack)({
+    fetch: (input, init) => fetch(input, init),
+    createImageBitmap: (blob, options) => createImageBitmap(blob, options),
+    createObjectURL: blob => URL.createObjectURL(blob),
+    revokeObjectURL: url => URL.revokeObjectURL(url),
+}, protocol, signal, previous), (pack, state) => {
+    texturePack = pack;
+    textureLoadState = state;
+    loadedAtlas = pack?.atlas ?? null;
+    if (pack && pack.failures.length > 0)
+        console.warn(`Texture pack incomplete: ${pack.failures.join("; ")}`);
+    const root = document.documentElement;
+    for (const name of pack_source_js_1.GUI_SPRITES) {
+        const url = pack?.gui.get(name);
+        if (url)
+            root.style.setProperty(`--gui-${name}`, `url("${url}")`);
+        else
+            root.style.removeProperty(`--gui-${name}`);
+    }
+    for (const [feature, names] of Object.entries(GUI_FEATURES))
+        root.toggleAttribute(`data-gui-${feature}`, names.every(name => pack?.gui.has(name)));
+    entitySink?.setPack(pack?.entities ?? null);
     syncIcons(shownHud);
     (0, viewer_hud_js_1.drawItemIcon)(cueIcon, loadedAtlas, shownCue?.item);
     inventoryView.setAtlas(loadedAtlas);
+    inventoryView.setArt(key => pack?.gui.get(key) ?? null);
     active?.setAtlas(loadedAtlas);
+    syncTextureStatus();
     syncMiningMeter();
 });
 function syncIcons(state) {
@@ -123,7 +156,6 @@ const labels = {
     rejected: "Pairing denied. Check the secret and use the current viewer URL.",
 };
 let mismatch = null;
-const entityPack = (0, entity_glue_js_1.createEntityPackLoader)();
 let active = null;
 const terrain = new viewer_terrain_js_1.ViewerTerrain(air => {
     const renderer = new renderer_js_1.TerrainRenderer(canvas, {
@@ -138,17 +170,17 @@ const terrain = new viewer_terrain_js_1.ViewerTerrain(air => {
             overlayDrawn = drawn;
             syncMiningMeter();
         },
-        onTextureStatus(textured) {
-            textureStatus.hidden = !textured;
+        onTextureStatus() {
+            syncTextureStatus();
             syncMiningMeter();
-            textureStatus.value = "Local texture pack loaded";
         },
     });
+    active = renderer;
     if (loadedAtlas)
         renderer.setAtlas(loadedAtlas);
-    active = renderer;
+    syncTextureStatus();
     return renderer;
-}, renderer => (0, entity_glue_js_1.createEntitySink)(renderer, entityPack));
+}, renderer => entitySink = (0, entity_glue_js_1.createEntitySink)(renderer, texturePack?.entities ?? null));
 const hud = new viewer_hud_js_1.ViewerHud({
     show(state) {
         shownHud = state;
@@ -344,7 +376,7 @@ const debug = new viewer_debug_js_1.ViewerDebug(document.querySelector("#debug-l
 const feed = new feed_js_1.ViewerFeed({
     apply(batch) {
         if (batch.status === "ready")
-            atlas.select(batch.protocol);
+            packs.select(batch.protocol);
         if (batch.status === "pack_mismatch")
             mismatch = batch;
         terrain.apply(batch);
@@ -380,6 +412,8 @@ const feed = new feed_js_1.ViewerFeed({
         form.hidden = attached;
         if (!attached)
             control.reset();
+        if (!attached || status === "pairing")
+            packs.detach();
         disconnect.hidden = !attached;
         menu.update(status);
         syncMenu();
@@ -645,367 +679,6 @@ window.addEventListener("pagehide", () => {
 updateVisibility();
 connect.disabled = false;
 pairing.restore();
-  },
-  "./atlas.js": (require, exports) => {
-"use strict";
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.ProtocolAtlas = exports.BREAK_STAGES = exports.NO_TILE = exports.MAX_ITEM_BLOCKS = exports.MAX_ITEM_ICONS = exports.MAX_RANGES = exports.MAX_JSON_BYTES = exports.MAX_PNG_BYTES = exports.MAX_ROWS = exports.MAX_COLUMNS = exports.TILE_SIZE = void 0;
-exports.parseManifest = parseManifest;
-exports.lookupNames = lookupNames;
-exports.lookupInvisible = lookupInvisible;
-exports.lookupTiles = lookupTiles;
-exports.lookupModels = lookupModels;
-exports.lookupVariants = lookupVariants;
-exports.loadAtlas = loadAtlas;
-const protocol_js_1 = require("./protocol.js");
-const liquid_js_1 = require("./liquid.js");
-exports.TILE_SIZE = 16;
-exports.MAX_COLUMNS = 38;
-exports.MAX_ROWS = 32;
-exports.MAX_PNG_BYTES = 1024 * 1024;
-exports.MAX_JSON_BYTES = 256 * 1024;
-exports.MAX_RANGES = 8192;
-exports.MAX_ITEM_ICONS = 1024;
-exports.MAX_ITEM_BLOCKS = 1024;
-exports.NO_TILE = -1;
-exports.BREAK_STAGES = 10;
-const MODEL_VARIANT_MAX = {
-    leaves: 0, cross: 0, crop: 0, glass: 0,
-    fence: 15, composter: 8, lantern: 1, torch: 0, rail: 9, stairs: 39, water: 15, lava: 15,
-    mesh: 255,
-};
-const MODELS = Object.keys(MODEL_VARIANT_MAX);
-const LEGACY_MESHES = new Set(["slab", "wall", "lily_pad", "campfire", "hopper", "chest", "trapdoor"]);
-const MAX_MESH_QUADS = 1024;
-const MAX_QUADS_PER_VARIANT = 48;
-function isInt(value, min, max) {
-    return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
-}
-function parseManifest(value) {
-    const root = value;
-    const protocol = root?.protocol;
-    if (!root || typeof root !== "object" || !(0, protocol_js_1.isProtocol)(protocol) || root.tileSize !== exports.TILE_SIZE)
-        throw new Error("Unsupported atlas manifest");
-    const { columns, rows, blocks } = root;
-    if (!isInt(columns, 1, exports.MAX_COLUMNS) || !isInt(rows, 1, exports.MAX_ROWS))
-        throw new Error("Atlas exceeds bounds");
-    if (!Array.isArray(blocks) || blocks.length > exports.MAX_RANGES)
-        throw new Error("Invalid atlas blocks");
-    const meshes = parseMeshes(root.models);
-    const ranges = [];
-    const legacy = new Set();
-    for (const block of blocks) {
-        const { min, max, faces, model, variant } = (block ?? {});
-        if (!isInt(min, 0, 65535) || !isInt(max, min, 65535))
-            throw new Error("Invalid atlas state range");
-        if (!Array.isArray(faces) || faces.length !== 6 || !faces.every(tile => isInt(tile, exports.NO_TILE, columns * rows - 1))) {
-            throw new Error("Invalid atlas faces");
-        }
-        const range = { min, max, faces: faces };
-        if (typeof model === "string" && LEGACY_MESHES.has(model)) {
-            legacy.add(range);
-        }
-        else {
-            if (model !== undefined) {
-                if (typeof model !== "string" || !Object.hasOwn(MODEL_VARIANT_MAX, model))
-                    throw new Error("Invalid atlas block model");
-                range.model = model;
-            }
-            if (variant !== undefined) {
-                if (!range.model || !isInt(variant, 0, MODEL_VARIANT_MAX[range.model]))
-                    throw new Error("Invalid atlas model variant");
-                range.variant = variant;
-            }
-            if (range.model === "mesh") {
-                const mesh = range.variant === undefined ? undefined : meshes?.[range.variant];
-                if (!mesh || mesh.quads.some(quad => range.faces[quad.face] === exports.NO_TILE))
-                    throw new Error("Invalid atlas mesh binding");
-            }
-        }
-        ranges.push(range);
-    }
-    ranges.sort((a, b) => a.min - b.min);
-    for (let i = 1; i < ranges.length; i++)
-        if (ranges[i].min <= ranges[i - 1].max)
-            throw new Error("Overlapping atlas ranges");
-    const tiles = columns * rows;
-    return { protocol, columns, rows, ranges: legacy.size ? ranges.filter(range => !legacy.has(range)) : ranges, meshes, breakStages: parseBreakStages(root.breakStages, tiles),
-        itemIcons: parseItemIcons(root.itemIcons, tiles), itemBlocks: parseItemBlocks(root.itemBlocks, tiles), animations: parseAnimations(root.animations, tiles),
-        registry: parseRegistry(root.registry), invisible: parseInvisible(root.invisible) };
-}
-function parseMeshes(value) {
-    if (value === undefined)
-        return undefined;
-    const { quads, variants } = (value ?? {});
-    if (!Array.isArray(quads) || quads.length > MAX_MESH_QUADS || !Array.isArray(variants)
-        || variants.length > MODEL_VARIANT_MAX.mesh + 1)
-        throw new Error("Invalid atlas meshes");
-    const vector = (input, size, min, max) => Array.isArray(input) && input.length === size && input.every(value => typeof value === "number" && value >= min && value <= max);
-    const faces = quads.map((quad) => {
-        if (!Array.isArray(quad) || quad.length !== 4)
-            throw new Error("Invalid atlas quad");
-        const [corners, uv, face, boundary] = quad;
-        if (!vector(corners, 12, -2, 3) || !vector(uv, 8, 0, 1) || !isInt(face, 0, 5)
-            || (boundary !== null && (!isInt(boundary, 0, 5) || !corners.every((coordinate, i) => i % 3 !== (boundary >> 1) || coordinate === 1 - boundary % 2))))
-            throw new Error("Invalid atlas quad");
-        return { corners, uv, face, boundary: boundary ?? undefined };
-    });
-    return variants.map(variant => {
-        if (!Array.isArray(variant) || variant.length !== 2)
-            throw new Error("Invalid atlas mesh variant");
-        const [cutout, ids] = variant;
-        if (typeof cutout !== "boolean" || !Array.isArray(ids) || ids.length > MAX_QUADS_PER_VARIANT
-            || !ids.every(id => isInt(id, 0, faces.length - 1)))
-            throw new Error("Invalid atlas mesh variant");
-        return { cutout, quads: ids.map(id => faces[id]) };
-    });
-}
-function parseRegistry(value) {
-    const { max, blocks } = (value ?? {});
-    if (!isInt(max, 0, 65535) || !Array.isArray(blocks) || blocks.length === 0 || blocks.length > exports.MAX_RANGES)
-        return undefined;
-    let previous = -1;
-    for (const entry of blocks) {
-        if (!Array.isArray(entry) || entry.length !== 2 || !isInt(entry[0], previous + 1, max)
-            || typeof entry[1] !== "string" || !/^[a-z0-9_]{1,64}$/.test(entry[1]))
-            return undefined;
-        previous = entry[0];
-    }
-    return { max, blocks: blocks };
-}
-function parseInvisible(value) {
-    if (!Array.isArray(value) || value.length > exports.MAX_RANGES)
-        return undefined;
-    let previous = -1;
-    for (const entry of value) {
-        if (!Array.isArray(entry) || entry.length !== 2 || !isInt(entry[0], previous + 1, 65535) || !isInt(entry[1], entry[0], 65535))
-            return undefined;
-        previous = entry[1];
-    }
-    return value;
-}
-function lookupNames(registry) {
-    if (!registry)
-        return undefined;
-    const { blocks, max } = registry;
-    return state => {
-        if (!Number.isInteger(state) || state < blocks[0][0] || state > max)
-            return undefined;
-        let lo = 0, hi = blocks.length - 1;
-        while (lo < hi) {
-            const mid = (lo + hi + 1) >> 1;
-            if (blocks[mid][0] <= state)
-                lo = mid;
-            else
-                hi = mid - 1;
-        }
-        return `minecraft:${blocks[lo][1]}`;
-    };
-}
-function lookupInvisible(ranges) {
-    if (!ranges)
-        return undefined;
-    return state => {
-        let lo = 0, hi = ranges.length - 1;
-        while (lo <= hi) {
-            const mid = (lo + hi) >> 1;
-            if (state < ranges[mid][0])
-                hi = mid - 1;
-            else if (state > ranges[mid][1])
-                lo = mid + 1;
-            else
-                return true;
-        }
-        return false;
-    };
-}
-function parseAnimations(value, tiles) {
-    if (!value || typeof value !== "object" || Array.isArray(value))
-        return undefined;
-    const animations = {};
-    const input = value;
-    for (const sprite of liquid_js_1.LIQUID_SPRITES) {
-        const sequence = input[sprite];
-        if (!Array.isArray(sequence) || sequence.length < 2 || sequence.length > 256)
-            continue;
-        const frames = [];
-        for (const frame of sequence) {
-            if (!Array.isArray(frame) || frame.length !== 2 || !isInt(frame[0], 0, tiles - 1) || !isInt(frame[1], 1, 1200))
-                break;
-            frames.push([frame[0], frame[1]]);
-        }
-        if (frames.length === sequence.length)
-            animations[sprite] = frames;
-    }
-    return liquid_js_1.LIQUID_SPRITES.some(sprite => animations[sprite]) ? animations : undefined;
-}
-function parseItemIcons(value, tiles) {
-    if (!value || typeof value !== "object" || Array.isArray(value))
-        return undefined;
-    const entries = Object.entries(value);
-    if (entries.length > exports.MAX_ITEM_ICONS)
-        return undefined;
-    const icons = new Map();
-    for (const [name, tile] of entries) {
-        if (!/^[a-z0-9_]{1,64}$/.test(name) || !isInt(tile, 0, tiles - 1))
-            return undefined;
-        icons.set(name, tile);
-    }
-    return icons;
-}
-function parseItemBlocks(value, tiles) {
-    if (!value || typeof value !== "object" || Array.isArray(value))
-        return undefined;
-    const entries = Object.entries(value);
-    if (entries.length > exports.MAX_ITEM_BLOCKS)
-        return undefined;
-    const blocks = new Map();
-    for (const [name, faces] of entries) {
-        if (!/^[a-z0-9_]{1,64}$/.test(name) || !Array.isArray(faces) || faces.length !== 6 || !faces.every(tile => isInt(tile, 0, tiles - 1)))
-            return undefined;
-        blocks.set(name, faces);
-    }
-    return blocks;
-}
-function parseBreakStages(value, tiles) {
-    if (!Array.isArray(value) || value.length !== exports.BREAK_STAGES)
-        return undefined;
-    if (!value.every(tile => isInt(tile, 0, tiles - 1)))
-        return undefined;
-    return [...value];
-}
-function lookupTiles(manifest) {
-    const { ranges } = manifest;
-    return state => {
-        let lo = 0, hi = ranges.length - 1;
-        while (lo <= hi) {
-            const mid = (lo + hi) >> 1;
-            const range = ranges[mid];
-            if (state < range.min)
-                hi = mid - 1;
-            else if (state > range.max)
-                lo = mid + 1;
-            else
-                return range.faces;
-        }
-        return undefined;
-    };
-}
-function lookupModels(manifest) {
-    const codes = new Uint8Array(65536);
-    for (const { min, max, faces, model } of manifest.ranges) {
-        if (!model || (model !== "mesh" && faces.includes(exports.NO_TILE)))
-            continue;
-        codes.fill(MODELS.indexOf(model) + 1, min, max + 1);
-    }
-    return state => {
-        const code = Number.isInteger(state) && state >= 0 && state < 65536 ? codes[state] : 0;
-        return code ? MODELS[code - 1] : undefined;
-    };
-}
-function lookupVariants(manifest) {
-    const variants = new Uint8Array(65536);
-    for (const { min, max, faces, model, variant } of manifest.ranges) {
-        if (!model || !variant || (model !== "mesh" && faces.includes(exports.NO_TILE)))
-            continue;
-        variants.fill(variant, min, max + 1);
-    }
-    return state => Number.isInteger(state) ? variants[state] ?? 0 : 0;
-}
-async function readBounded(response, limit) {
-    if (!response.ok)
-        throw new Error(`HTTP ${response.status}`);
-    const declared = Number(response.headers.get("content-length"));
-    if (Number.isFinite(declared) && declared > limit) {
-        await response.body?.cancel();
-        throw new Error("Atlas file too large");
-    }
-    if (!response.body)
-        return new Uint8Array(0);
-    const reader = response.body.getReader();
-    const chunks = [];
-    let total = 0;
-    for (;;) {
-        const { done, value } = await reader.read();
-        if (done)
-            break;
-        total += value.length;
-        if (total > limit) {
-            await reader.cancel();
-            throw new Error("Atlas file too large");
-        }
-        chunks.push(value);
-    }
-    const bytes = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-        bytes.set(chunk, offset);
-        offset += chunk.length;
-    }
-    return bytes;
-}
-const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-function checkPngHeader(bytes, width, height) {
-    if (bytes.length < 24)
-        throw new Error("Atlas image is not a PNG");
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const isIhdr = view.getUint32(12) === 0x49484452;
-    if (!PNG_SIGNATURE.every((b, i) => bytes[i] === b) || view.getUint32(8) !== 13 || !isIhdr) {
-        throw new Error("Atlas image is not a PNG");
-    }
-    if (view.getUint32(16) !== width || view.getUint32(20) !== height)
-        throw new Error("Atlas image does not match its manifest");
-}
-async function loadAtlas(deps, base = "/local-pack/") {
-    const init = { method: "GET", credentials: "omit", cache: "no-store", redirect: "error" };
-    const [jsonBytes, pngBytes] = await Promise.all([
-        deps.fetch(`${base}atlas.json`, init).then(r => readBounded(r, exports.MAX_JSON_BYTES)),
-        deps.fetch(`${base}atlas.png`, init).then(r => readBounded(r, exports.MAX_PNG_BYTES)),
-    ]);
-    const manifest = parseManifest(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(jsonBytes)));
-    checkPngHeader(pngBytes, manifest.columns * exports.TILE_SIZE, manifest.rows * exports.TILE_SIZE);
-    const image = await deps.createImageBitmap(new Blob([pngBytes], { type: "image/png" }), {
-        premultiplyAlpha: "none",
-        colorSpaceConversion: "none",
-    });
-    if (image.width !== manifest.columns * exports.TILE_SIZE || image.height !== manifest.rows * exports.TILE_SIZE) {
-        image.close?.();
-        throw new Error("Atlas image does not match its manifest");
-    }
-    return { protocol: manifest.protocol, image, columns: manifest.columns, rows: manifest.rows, breakStages: manifest.breakStages, itemIcons: manifest.itemIcons, itemBlocks: manifest.itemBlocks,
-        animations: manifest.animations, meshes: manifest.meshes, tilesFor: lookupTiles(manifest), modelFor: lookupModels(manifest), variantFor: lookupVariants(manifest),
-        ...registryLookups(manifest) };
-}
-class ProtocolAtlas {
-    load;
-    show;
-    selected = null;
-    loading;
-    constructor(load, show) {
-        this.load = load;
-        this.show = show;
-        this.loading = this.fetch();
-    }
-    select(protocol) {
-        if (protocol === this.selected)
-            return;
-        this.selected = protocol;
-        this.show(null);
-        const loading = this.loading = this.loading.then(atlas => atlas?.protocol === protocol ? atlas : this.fetch());
-        void loading.then(atlas => {
-            if (this.loading === loading)
-                this.show(atlas?.protocol === protocol ? atlas : null);
-        });
-    }
-    fetch() {
-        return this.load().catch(() => null);
-    }
-}
-exports.ProtocolAtlas = ProtocolAtlas;
-function registryLookups(manifest) {
-    const nameFor = lookupNames(manifest.registry);
-    return { nameFor, invisibleFor: lookupInvisible(manifest.invisible), registered: nameFor && (state => nameFor(state) !== undefined) };
-}
   },
   "./feed.js": (require, exports) => {
 "use strict";
@@ -1415,6 +1088,9 @@ class TerrainRenderer {
             return;
         this.breakingDrawn = value;
         this.onBreakingDrawn?.(value);
+    }
+    get isTextured() {
+        return this.textured;
     }
     setAtlas(atlas) {
         if (this.disposed)
@@ -2424,7 +2100,7 @@ class InventoryView {
     touchOp = { op: "pickup", hotbar: 0 };
     touching = false;
     pointer = null;
-    constructor(root, cursor, hint, events, art = key => `local-pack/gui/${key}.png`) {
+    constructor(root, cursor, hint, events, art = () => null) {
         this.root = root;
         this.cursor = cursor;
         this.hint = hint;
@@ -2491,6 +2167,13 @@ class InventoryView {
         this.atlas = atlas;
         if (this.shown)
             this.show(this.shown);
+    }
+    setArt(art) {
+        this.art = art;
+        const shown = this.shown;
+        this.shown = null;
+        if (shown)
+            this.show(shown);
     }
     hide() {
         this.shown = null;
@@ -3077,7 +2760,6 @@ exports.ViewerTerrain = ViewerTerrain;
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.toLayerEntities = toLayerEntities;
-exports.createEntityPackLoader = createEntityPackLoader;
 exports.createEntitySink = createEntitySink;
 const entity_geometry_js_1 = require("./entity-geometry.js");
 const entity_layer_js_1 = require("./entity-layer.js");
@@ -3122,20 +2804,285 @@ async function decodePng(png) {
         bitmap.close();
     }
 }
-function createEntityPackLoader() {
-    let pack = null;
-    return () => pack ??= (0, entity_layer_js_1.loadEntityPack)({ fetch: (input, init) => fetch(input, init), createImageBitmap: (blob, options) => createImageBitmap(blob, options) })
-        .catch(() => null);
-}
 function createEntitySink(renderer, pack) {
     const layer = new entity_layer_js_1.EntityLayer({
         skinSource: key => (0, entity_skin_js_1.loadLocalSkin)({ fetch: (input, init) => fetch(input, init), decode: decodePng }, key),
     });
     renderer.setEntityLayer(layer);
-    void pack().then(loaded => { if (loaded)
-        layer.setPack(loaded); });
-    return { replaceAll: rows => layer.replaceAll(toLayerEntities(rows)) };
+    if (pack)
+        layer.setPack(pack);
+    return { replaceAll: rows => layer.replaceAll(toLayerEntities(rows)), setPack: next => layer.setPack(next) };
 }
+  },
+  "./pack-source.js": (require, exports) => {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.GUI_SPRITES = void 0;
+exports.readBounded = readBounded;
+exports.packLabel = packLabel;
+exports.parsePackSource = parsePackSource;
+exports.resolvePackSource = resolvePackSource;
+exports.GUI_SPRITES = [
+    "crosshair", "heart_container", "heart_full", "heart_half", "food_empty", "food_full", "food_half", "hotbar", "hotbar_selection",
+    "inventory", "crafting_table", "furnace", "blast_furnace", "smoker", "chest_1", "chest_2", "chest_3", "chest_4", "chest_5", "chest_6",
+    "hopper", "brewing_stand", "anvil", "enchanting_table", "villager",
+];
+const MAX_DESCRIPTION_BYTES = 16 * 1024;
+const LOCAL_BASE = "/local-pack/";
+const CDN_BASE = /^https:\/\/cdn\.jsdelivr\.net\/gh\/RosegoldMC\/rosegold-viewer-packs@[A-Za-z0-9._-]{1,40}\/([0-9]{1,5})\/(vanilla|ocd)\/$/;
+const FILE = /^(?:(?:atlas|entities)\.(?:json|png)|gui\/[a-z0-9_]{1,32}\.png)$/;
+const SRI = /^sha256-[A-Za-z0-9+/]{43}=$/;
+async function readBounded(response, limit, what) {
+    if (!response.ok)
+        throw new Error(`HTTP ${response.status}`);
+    const declared = Number(response.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > limit) {
+        await response.body?.cancel();
+        throw new Error(`${what} too large`);
+    }
+    if (!response.body)
+        return new Uint8Array(0);
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done)
+            break;
+        total += value.length;
+        if (total > limit) {
+            await reader.cancel();
+            throw new Error(`${what} too large`);
+        }
+        chunks.push(value);
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.length;
+    }
+    return bytes;
+}
+function packLabel(kind) {
+    return kind === "local" ? "Local texture pack" : kind === "ocd" ? "oCd textures" : "Vanilla textures";
+}
+function localSource(fetch) {
+    const init = { method: "GET", credentials: "omit", cache: "no-store", redirect: "error" };
+    return { kind: "local", key: null, file: (name, signal) => fetch(`${LOCAL_BASE}${name}`, { ...init, signal }) };
+}
+function parsePackSource(fetch, value, protocol) {
+    const root = value;
+    if (!root || typeof root !== "object" || Array.isArray(root))
+        throw new Error("Invalid pack description");
+    if (Object.keys(root).length === 1 && root.local === LOCAL_BASE)
+        return localSource(fetch);
+    const { source, base, files } = root;
+    const match = typeof base === "string" ? CDN_BASE.exec(base) : null;
+    if (!match || root.protocol !== protocol || Number(match[1]) !== protocol || source !== match[2])
+        throw new Error("Invalid pack description");
+    if (!files || typeof files !== "object" || Array.isArray(files))
+        throw new Error("Invalid pack description");
+    const hashes = new Map();
+    for (const [name, integrity] of Object.entries(files)) {
+        if (!FILE.test(name) || typeof integrity !== "string" || !SRI.test(integrity))
+            throw new Error("Invalid pack description");
+        hashes.set(name, integrity);
+    }
+    const url = base;
+    return {
+        kind: source,
+        key: JSON.stringify([source, url, [...hashes].sort()]),
+        file(name, signal) {
+            const integrity = hashes.get(name);
+            if (!integrity)
+                return Promise.reject(new Error(`${name} is not in the pack index`));
+            return fetch(`${url}${name}`, { method: "GET", mode: "cors", credentials: "omit", redirect: "error", cache: "default", referrerPolicy: "no-referrer", integrity, signal });
+        },
+    };
+}
+async function resolvePackSource(fetch, protocol, signal) {
+    const response = await fetch(`/pack.json?protocol=${protocol}`, { method: "GET", credentials: "omit", cache: "no-store", redirect: "error", signal });
+    if (response.status === 404) {
+        await response.body?.cancel();
+        return null;
+    }
+    const bytes = await readBounded(response, MAX_DESCRIPTION_BYTES, "Pack description");
+    return parsePackSource(fetch, JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)), protocol);
+}
+  },
+  "./texture-pack.js": (require, exports) => {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.ProtocolPack = exports.PACK_DEADLINE_MS = void 0;
+exports.loadTexturePack = loadTexturePack;
+exports.texturePackStatus = texturePackStatus;
+const atlas_js_1 = require("./atlas.js");
+const entity_layer_js_1 = require("./entity-layer.js");
+const pack_source_js_1 = require("./pack-source.js");
+const MAX_GUI_BYTES = 1024 * 1024;
+const MAX_GUI_DIMENSION = 1024;
+const PNG_IHDR = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52];
+function reason(error) {
+    return error instanceof Error && error.message ? error.message : "failed";
+}
+async function loadTexturePack(deps, protocol, parent, previous) {
+    const empty = (failure) => ({ protocol, sourceKey: null, kind: null, atlas: null, entities: null, gui: new Map(), failures: [failure], release() { } });
+    const controller = new AbortController();
+    const { signal } = controller;
+    const forwardAbort = () => controller.abort(parent?.reason);
+    if (parent?.aborted)
+        forwardAbort();
+    else
+        parent?.addEventListener("abort", forwardAbort, { once: true });
+    try {
+        let source;
+        try {
+            if (signal.aborted)
+                throw signal.reason;
+            source = await (0, pack_source_js_1.resolvePackSource)(deps.fetch, protocol, signal);
+            if (signal.aborted)
+                throw signal.reason;
+        }
+        catch (error) {
+            return empty(`pack description: ${reason(error)}`);
+        }
+        if (!source)
+            return empty("no pack for this Minecraft version");
+        if (source.key !== null && previous?.protocol === protocol && previous.sourceKey === source.key && previous.failures.length === 0)
+            return previous;
+        return await loadPackFiles(deps, protocol, source, signal);
+    }
+    finally {
+        parent?.removeEventListener("abort", forwardAbort);
+        controller.abort();
+    }
+}
+async function loadPackFiles(deps, protocol, source, signal) {
+    const failures = [];
+    const failed = (what) => (error) => {
+        failures.push(`${what}: ${reason(error)}`);
+        return null;
+    };
+    const file = (name) => source.file(name, signal);
+    const gui = new Map();
+    const guiFailures = [];
+    const [atlas, entities] = await Promise.all([
+        (0, atlas_js_1.loadAtlas)({ file, createImageBitmap: deps.createImageBitmap }).catch(failed("terrain")),
+        (0, entity_layer_js_1.loadEntityPack)({ file, createImageBitmap: deps.createImageBitmap }).catch(failed("entities")),
+        Promise.all(pack_source_js_1.GUI_SPRITES.map(async (name) => {
+            try {
+                const bytes = await (0, pack_source_js_1.readBounded)(await file(`gui/${name}.png`), MAX_GUI_BYTES, "GUI sprite");
+                if (bytes.length < 33 || !PNG_IHDR.every((b, i) => bytes[i] === b))
+                    throw new Error("not a PNG");
+                const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+                const width = header.getUint32(16);
+                const height = header.getUint32(20);
+                if (width < 1 || height < 1 || width > MAX_GUI_DIMENSION || height > MAX_GUI_DIMENSION)
+                    throw new Error("invalid PNG dimensions");
+                if (signal.aborted)
+                    throw signal.reason;
+                const blob = new Blob([bytes], { type: "image/png" });
+                const image = await deps.createImageBitmap(blob);
+                image.close?.();
+                if (signal.aborted)
+                    throw signal.reason;
+                gui.set(name, deps.createObjectURL(blob));
+            }
+            catch (error) {
+                guiFailures.push(`${name}.png: ${reason(error)}`);
+            }
+        })),
+    ]);
+    if (guiFailures.length > 0)
+        failures.push(`${guiFailures.length} GUI sprite${guiFailures.length === 1 ? "" : "s"} (${guiFailures[0]})`);
+    let terrain = atlas;
+    if (terrain && terrain.protocol !== protocol) {
+        failures.push(`terrain: pack is for protocol ${terrain.protocol}`);
+        terrain.image.close?.();
+        terrain = null;
+    }
+    return {
+        protocol, sourceKey: source.key, kind: source.kind, atlas: terrain, entities, gui, failures,
+        release() {
+            terrain?.image.close?.();
+            entities?.image.close?.();
+            for (const url of gui.values())
+                deps.revokeObjectURL(url);
+        },
+    };
+}
+function texturePackStatus(pack, state, textured) {
+    if (state === "idle")
+        return "";
+    if (state === "loading")
+        return "Loading textures…";
+    if (!pack)
+        return "Textures unavailable. Terrain is untextured.";
+    if (!pack.kind)
+        return `Textures unavailable (${pack.failures.join("; ")}). Terrain is untextured.`;
+    const label = (0, pack_source_js_1.packLabel)(pack.kind);
+    const detail = pack.failures.join("; ");
+    if (!pack.atlas)
+        return `${label} could not be loaded (${detail}). Terrain is untextured.`;
+    if (!textured)
+        return `${label}: WebGL is not rendering the atlas${detail ? ` (${detail})` : ""}. Terrain is untextured.`;
+    if (detail)
+        return `${label} partly loaded (${detail}).`;
+    return pack.kind === "local" ? `${label} loaded` : `${label} loaded from cdn.jsdelivr.net`;
+}
+exports.PACK_DEADLINE_MS = 60_000;
+class ProtocolPack {
+    load;
+    show;
+    deadline;
+    selected = null;
+    pack = null;
+    controller = null;
+    constructor(load, show, deadline = exports.PACK_DEADLINE_MS) {
+        this.load = load;
+        this.show = show;
+        this.deadline = deadline;
+    }
+    select(protocol) {
+        if (protocol === this.selected)
+            return;
+        this.selected = protocol;
+        this.controller?.abort(new Error("superseded"));
+        this.show(null, "loading");
+        if (this.pack && this.pack.protocol !== protocol) {
+            this.pack.release();
+            this.pack = null;
+        }
+        const previous = this.pack;
+        const controller = this.controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(new Error("timed out")), this.deadline);
+        controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+        void this.load(protocol, controller.signal, previous).catch(() => null).then(pack => {
+            clearTimeout(timer);
+            if (this.controller !== controller) {
+                if (pack !== previous)
+                    pack?.release();
+                return;
+            }
+            this.controller = null;
+            this.pack = pack;
+            if (pack !== previous)
+                previous?.release();
+            this.show(pack, "settled");
+        });
+    }
+    detach() {
+        this.selected = null;
+        if (!this.controller)
+            return;
+        const controller = this.controller;
+        this.controller = null;
+        controller.abort(new Error("detached"));
+        this.show(null, "idle");
+    }
+}
+exports.ProtocolPack = ProtocolPack;
   },
   "./viewer-debug.js": (require, exports) => {
 "use strict";
@@ -3369,93 +3316,6 @@ function packMismatchLabel(protocol, packProtocol) {
     const bot = exports.minecraftVersions[protocol];
     const pack = isProtocol(packProtocol) ? exports.minecraftVersions[packProtocol] : `protocol ${packProtocol}`;
     return `Texture pack is for ${pack}, bot is on ${bot}. Build a pack from the ${bot} client JAR.`;
-}
-  },
-  "./liquid.js": (require, exports) => {
-"use strict";
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.EMPTY = exports.BLOCKED = exports.FLOW_TOP_UV_BIAS = exports.FLOW_TOP_MATERIAL_OFFSET = exports.FIRST_LIQUID_MATERIAL = exports.LIQUID_SPRITES = void 0;
-exports.liquidMaterial = liquidMaterial;
-exports.liquidHeight = liquidHeight;
-exports.liquidSurface = liquidSurface;
-exports.liquidFrameAt = liquidFrameAt;
-exports.LIQUID_SPRITES = ["waterStill", "waterFlow", "lavaStill", "lavaFlow"];
-exports.FIRST_LIQUID_MATERIAL = 2;
-exports.FLOW_TOP_MATERIAL_OFFSET = exports.LIQUID_SPRITES.length;
-exports.FLOW_TOP_UV_BIAS = 1;
-exports.BLOCKED = -1;
-exports.EMPTY = 0;
-const SOURCE_HEIGHT = 8 / 9;
-const cardinal = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-const topCorners = [[-0.5, -0.5], [-0.5, 0.5], [0.5, 0.5], [0.5, -0.5]];
-function liquidMaterial(kind, flowing, rotated) {
-    return exports.FIRST_LIQUID_MATERIAL + (kind === "lava" ? 2 : 0) + Number(flowing) + (rotated ? exports.FLOW_TOP_MATERIAL_OFFSET : 0);
-}
-function liquidHeight(level) {
-    return level >= 8 ? SOURCE_HEIGHT : (8 - level) / 9;
-}
-function averageCorner(center, x, z, diagonal) {
-    if (x === 1 || z === 1 || ((x > 0 || z > 0) && diagonal === 1))
-        return 1;
-    let sum = 0, weight = 0;
-    for (const h of [center, x, z, (x > 0 || z > 0) ? diagonal : exports.BLOCKED]) {
-        if (h < 0)
-            continue;
-        const w = h >= 0.8 ? 10 : 1;
-        sum += h * w;
-        weight += w;
-    }
-    return sum / weight;
-}
-function liquidSurface(level, sample) {
-    const own = liquidHeight(level);
-    const center = sample(0, 1, 0) > exports.EMPTY ? 1 : own;
-    const cell = (dx, dz) => {
-        const state = sample(dx, 0, dz);
-        if (state <= exports.EMPTY)
-            return state;
-        return sample(dx, 1, dz) > exports.EMPTY ? 1 : liquidHeight(state - 1);
-    };
-    const west = center === 1 ? 1 : cell(-1, 0);
-    const east = center === 1 ? 1 : cell(1, 0);
-    const north = center === 1 ? 1 : cell(0, -1);
-    const south = center === 1 ? 1 : cell(0, 1);
-    const corner = (x, z, sideX, sideZ) => center === 1 ? 1 : averageCorner(center, sideX, sideZ, cell(x, z));
-    const heights = [corner(-1, -1, west, north), corner(-1, 1, west, south),
-        corner(1, 1, east, south), corner(1, -1, east, north)];
-    let flowX = 0, flowZ = 0;
-    for (const [dx, dz] of cardinal) {
-        const adjacent = sample(dx, 0, dz);
-        let drop = 0;
-        if (adjacent > exports.EMPTY)
-            drop = own - liquidHeight(adjacent - 1);
-        else if (adjacent === exports.EMPTY) {
-            const below = sample(dx, -1, dz);
-            if (below > exports.EMPTY)
-                drop = own + SOURCE_HEIGHT - liquidHeight(below - 1);
-        }
-        flowX += dx * drop;
-        flowZ += dz * drop;
-    }
-    const length = Math.hypot(flowX, flowZ);
-    if (length < 1e-6)
-        return { heights, flowUv: undefined };
-    const x = flowX / length, z = flowZ / length;
-    const flowUv = topCorners.flatMap(([dx, dz]) => [
-        exports.FLOW_TOP_UV_BIAS + 0.5 + z * dx - x * dz,
-        exports.FLOW_TOP_UV_BIAS + 0.5 + x * dx + z * dz,
-    ]);
-    return { heights, flowUv };
-}
-function liquidFrameAt(frames, tick) {
-    const duration = frames.reduce((total, [, ticks]) => total + ticks, 0);
-    let offset = tick % duration;
-    for (const [tile, ticks] of frames) {
-        if (offset < ticks)
-            return { tile, remaining: ticks - offset };
-        offset -= ticks;
-    }
-    return { tile: frames[0][0], remaining: 1 };
 }
   },
   "./wire.js": (require, exports) => {
@@ -3877,6 +3737,396 @@ function cameraMatrix([x, y, z], aspect, yaw) {
         rightZ * f / aspect, upZ * f, z * depth, z,
         0, 0, bias, 0,
     ]);
+}
+  },
+  "./atlas.js": (require, exports) => {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.BREAK_STAGES = exports.NO_TILE = exports.MAX_ITEM_BLOCKS = exports.MAX_ITEM_ICONS = exports.MAX_RANGES = exports.MAX_JSON_BYTES = exports.MAX_PNG_BYTES = exports.MAX_ROWS = exports.MAX_COLUMNS = exports.TILE_SIZE = void 0;
+exports.parseManifest = parseManifest;
+exports.lookupNames = lookupNames;
+exports.lookupInvisible = lookupInvisible;
+exports.lookupTiles = lookupTiles;
+exports.lookupModels = lookupModels;
+exports.lookupVariants = lookupVariants;
+exports.loadAtlas = loadAtlas;
+const protocol_js_1 = require("./protocol.js");
+const liquid_js_1 = require("./liquid.js");
+const pack_source_js_1 = require("./pack-source.js");
+exports.TILE_SIZE = 16;
+exports.MAX_COLUMNS = 38;
+exports.MAX_ROWS = 32;
+exports.MAX_PNG_BYTES = 1024 * 1024;
+exports.MAX_JSON_BYTES = 256 * 1024;
+exports.MAX_RANGES = 8192;
+exports.MAX_ITEM_ICONS = 1024;
+exports.MAX_ITEM_BLOCKS = 1024;
+exports.NO_TILE = -1;
+exports.BREAK_STAGES = 10;
+const MODEL_VARIANT_MAX = {
+    leaves: 0, cross: 0, crop: 0, glass: 0,
+    fence: 15, composter: 8, lantern: 1, torch: 0, rail: 9, stairs: 39, water: 15, lava: 15,
+    mesh: 255,
+};
+const MODELS = Object.keys(MODEL_VARIANT_MAX);
+const LEGACY_MESHES = new Set(["slab", "wall", "lily_pad", "campfire", "hopper", "chest", "trapdoor"]);
+const MAX_MESH_QUADS = 1024;
+const MAX_QUADS_PER_VARIANT = 48;
+function isInt(value, min, max) {
+    return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
+}
+function parseManifest(value) {
+    const root = value;
+    const protocol = root?.protocol;
+    if (!root || typeof root !== "object" || !(0, protocol_js_1.isProtocol)(protocol) || root.tileSize !== exports.TILE_SIZE)
+        throw new Error("Unsupported atlas manifest");
+    const { columns, rows, blocks } = root;
+    if (!isInt(columns, 1, exports.MAX_COLUMNS) || !isInt(rows, 1, exports.MAX_ROWS))
+        throw new Error("Atlas exceeds bounds");
+    if (!Array.isArray(blocks) || blocks.length > exports.MAX_RANGES)
+        throw new Error("Invalid atlas blocks");
+    const meshes = parseMeshes(root.models);
+    const ranges = [];
+    const legacy = new Set();
+    for (const block of blocks) {
+        const { min, max, faces, model, variant } = (block ?? {});
+        if (!isInt(min, 0, 65535) || !isInt(max, min, 65535))
+            throw new Error("Invalid atlas state range");
+        if (!Array.isArray(faces) || faces.length !== 6 || !faces.every(tile => isInt(tile, exports.NO_TILE, columns * rows - 1))) {
+            throw new Error("Invalid atlas faces");
+        }
+        const range = { min, max, faces: faces };
+        if (typeof model === "string" && LEGACY_MESHES.has(model)) {
+            legacy.add(range);
+        }
+        else {
+            if (model !== undefined) {
+                if (typeof model !== "string" || !Object.hasOwn(MODEL_VARIANT_MAX, model))
+                    throw new Error("Invalid atlas block model");
+                range.model = model;
+            }
+            if (variant !== undefined) {
+                if (!range.model || !isInt(variant, 0, MODEL_VARIANT_MAX[range.model]))
+                    throw new Error("Invalid atlas model variant");
+                range.variant = variant;
+            }
+            if (range.model === "mesh") {
+                const mesh = range.variant === undefined ? undefined : meshes?.[range.variant];
+                if (!mesh || mesh.quads.some(quad => range.faces[quad.face] === exports.NO_TILE))
+                    throw new Error("Invalid atlas mesh binding");
+            }
+        }
+        ranges.push(range);
+    }
+    ranges.sort((a, b) => a.min - b.min);
+    for (let i = 1; i < ranges.length; i++)
+        if (ranges[i].min <= ranges[i - 1].max)
+            throw new Error("Overlapping atlas ranges");
+    const tiles = columns * rows;
+    return { protocol, columns, rows, ranges: legacy.size ? ranges.filter(range => !legacy.has(range)) : ranges, meshes, breakStages: parseBreakStages(root.breakStages, tiles),
+        itemIcons: parseItemIcons(root.itemIcons, tiles), itemBlocks: parseItemBlocks(root.itemBlocks, tiles), animations: parseAnimations(root.animations, tiles),
+        registry: parseRegistry(root.registry), invisible: parseInvisible(root.invisible) };
+}
+function parseMeshes(value) {
+    if (value === undefined)
+        return undefined;
+    const { quads, variants } = (value ?? {});
+    if (!Array.isArray(quads) || quads.length > MAX_MESH_QUADS || !Array.isArray(variants)
+        || variants.length > MODEL_VARIANT_MAX.mesh + 1)
+        throw new Error("Invalid atlas meshes");
+    const vector = (input, size, min, max) => Array.isArray(input) && input.length === size && input.every(value => typeof value === "number" && value >= min && value <= max);
+    const faces = quads.map((quad) => {
+        if (!Array.isArray(quad) || quad.length !== 4)
+            throw new Error("Invalid atlas quad");
+        const [corners, uv, face, boundary] = quad;
+        if (!vector(corners, 12, -2, 3) || !vector(uv, 8, 0, 1) || !isInt(face, 0, 5)
+            || (boundary !== null && (!isInt(boundary, 0, 5) || !corners.every((coordinate, i) => i % 3 !== (boundary >> 1) || coordinate === 1 - boundary % 2))))
+            throw new Error("Invalid atlas quad");
+        return { corners, uv, face, boundary: boundary ?? undefined };
+    });
+    return variants.map(variant => {
+        if (!Array.isArray(variant) || variant.length !== 2)
+            throw new Error("Invalid atlas mesh variant");
+        const [cutout, ids] = variant;
+        if (typeof cutout !== "boolean" || !Array.isArray(ids) || ids.length > MAX_QUADS_PER_VARIANT
+            || !ids.every(id => isInt(id, 0, faces.length - 1)))
+            throw new Error("Invalid atlas mesh variant");
+        return { cutout, quads: ids.map(id => faces[id]) };
+    });
+}
+function parseRegistry(value) {
+    const { max, blocks } = (value ?? {});
+    if (!isInt(max, 0, 65535) || !Array.isArray(blocks) || blocks.length === 0 || blocks.length > exports.MAX_RANGES)
+        return undefined;
+    let previous = -1;
+    for (const entry of blocks) {
+        if (!Array.isArray(entry) || entry.length !== 2 || !isInt(entry[0], previous + 1, max)
+            || typeof entry[1] !== "string" || !/^[a-z0-9_]{1,64}$/.test(entry[1]))
+            return undefined;
+        previous = entry[0];
+    }
+    return { max, blocks: blocks };
+}
+function parseInvisible(value) {
+    if (!Array.isArray(value) || value.length > exports.MAX_RANGES)
+        return undefined;
+    let previous = -1;
+    for (const entry of value) {
+        if (!Array.isArray(entry) || entry.length !== 2 || !isInt(entry[0], previous + 1, 65535) || !isInt(entry[1], entry[0], 65535))
+            return undefined;
+        previous = entry[1];
+    }
+    return value;
+}
+function lookupNames(registry) {
+    if (!registry)
+        return undefined;
+    const { blocks, max } = registry;
+    return state => {
+        if (!Number.isInteger(state) || state < blocks[0][0] || state > max)
+            return undefined;
+        let lo = 0, hi = blocks.length - 1;
+        while (lo < hi) {
+            const mid = (lo + hi + 1) >> 1;
+            if (blocks[mid][0] <= state)
+                lo = mid;
+            else
+                hi = mid - 1;
+        }
+        return `minecraft:${blocks[lo][1]}`;
+    };
+}
+function lookupInvisible(ranges) {
+    if (!ranges)
+        return undefined;
+    return state => {
+        let lo = 0, hi = ranges.length - 1;
+        while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            if (state < ranges[mid][0])
+                hi = mid - 1;
+            else if (state > ranges[mid][1])
+                lo = mid + 1;
+            else
+                return true;
+        }
+        return false;
+    };
+}
+function parseAnimations(value, tiles) {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+        return undefined;
+    const animations = {};
+    const input = value;
+    for (const sprite of liquid_js_1.LIQUID_SPRITES) {
+        const sequence = input[sprite];
+        if (!Array.isArray(sequence) || sequence.length < 2 || sequence.length > 256)
+            continue;
+        const frames = [];
+        for (const frame of sequence) {
+            if (!Array.isArray(frame) || frame.length !== 2 || !isInt(frame[0], 0, tiles - 1) || !isInt(frame[1], 1, 1200))
+                break;
+            frames.push([frame[0], frame[1]]);
+        }
+        if (frames.length === sequence.length)
+            animations[sprite] = frames;
+    }
+    return liquid_js_1.LIQUID_SPRITES.some(sprite => animations[sprite]) ? animations : undefined;
+}
+function parseItemIcons(value, tiles) {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+        return undefined;
+    const entries = Object.entries(value);
+    if (entries.length > exports.MAX_ITEM_ICONS)
+        return undefined;
+    const icons = new Map();
+    for (const [name, tile] of entries) {
+        if (!/^[a-z0-9_]{1,64}$/.test(name) || !isInt(tile, 0, tiles - 1))
+            return undefined;
+        icons.set(name, tile);
+    }
+    return icons;
+}
+function parseItemBlocks(value, tiles) {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+        return undefined;
+    const entries = Object.entries(value);
+    if (entries.length > exports.MAX_ITEM_BLOCKS)
+        return undefined;
+    const blocks = new Map();
+    for (const [name, faces] of entries) {
+        if (!/^[a-z0-9_]{1,64}$/.test(name) || !Array.isArray(faces) || faces.length !== 6 || !faces.every(tile => isInt(tile, 0, tiles - 1)))
+            return undefined;
+        blocks.set(name, faces);
+    }
+    return blocks;
+}
+function parseBreakStages(value, tiles) {
+    if (!Array.isArray(value) || value.length !== exports.BREAK_STAGES)
+        return undefined;
+    if (!value.every(tile => isInt(tile, 0, tiles - 1)))
+        return undefined;
+    return [...value];
+}
+function lookupTiles(manifest) {
+    const { ranges } = manifest;
+    return state => {
+        let lo = 0, hi = ranges.length - 1;
+        while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            const range = ranges[mid];
+            if (state < range.min)
+                hi = mid - 1;
+            else if (state > range.max)
+                lo = mid + 1;
+            else
+                return range.faces;
+        }
+        return undefined;
+    };
+}
+function lookupModels(manifest) {
+    const codes = new Uint8Array(65536);
+    for (const { min, max, faces, model } of manifest.ranges) {
+        if (!model || (model !== "mesh" && faces.includes(exports.NO_TILE)))
+            continue;
+        codes.fill(MODELS.indexOf(model) + 1, min, max + 1);
+    }
+    return state => {
+        const code = Number.isInteger(state) && state >= 0 && state < 65536 ? codes[state] : 0;
+        return code ? MODELS[code - 1] : undefined;
+    };
+}
+function lookupVariants(manifest) {
+    const variants = new Uint8Array(65536);
+    for (const { min, max, faces, model, variant } of manifest.ranges) {
+        if (!model || !variant || (model !== "mesh" && faces.includes(exports.NO_TILE)))
+            continue;
+        variants.fill(variant, min, max + 1);
+    }
+    return state => Number.isInteger(state) ? variants[state] ?? 0 : 0;
+}
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+function checkPngHeader(bytes, width, height) {
+    if (bytes.length < 24)
+        throw new Error("Atlas image is not a PNG");
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const isIhdr = view.getUint32(12) === 0x49484452;
+    if (!PNG_SIGNATURE.every((b, i) => bytes[i] === b) || view.getUint32(8) !== 13 || !isIhdr) {
+        throw new Error("Atlas image is not a PNG");
+    }
+    if (view.getUint32(16) !== width || view.getUint32(20) !== height)
+        throw new Error("Atlas image does not match its manifest");
+}
+async function loadAtlas(deps) {
+    const [jsonBytes, pngBytes] = await Promise.all([
+        deps.file("atlas.json").then(r => (0, pack_source_js_1.readBounded)(r, exports.MAX_JSON_BYTES, "Atlas file")),
+        deps.file("atlas.png").then(r => (0, pack_source_js_1.readBounded)(r, exports.MAX_PNG_BYTES, "Atlas file")),
+    ]);
+    const manifest = parseManifest(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(jsonBytes)));
+    checkPngHeader(pngBytes, manifest.columns * exports.TILE_SIZE, manifest.rows * exports.TILE_SIZE);
+    const image = await deps.createImageBitmap(new Blob([pngBytes], { type: "image/png" }), {
+        premultiplyAlpha: "none",
+        colorSpaceConversion: "none",
+    });
+    if (image.width !== manifest.columns * exports.TILE_SIZE || image.height !== manifest.rows * exports.TILE_SIZE) {
+        image.close?.();
+        throw new Error("Atlas image does not match its manifest");
+    }
+    return { protocol: manifest.protocol, image, columns: manifest.columns, rows: manifest.rows, breakStages: manifest.breakStages, itemIcons: manifest.itemIcons, itemBlocks: manifest.itemBlocks,
+        animations: manifest.animations, meshes: manifest.meshes, tilesFor: lookupTiles(manifest), modelFor: lookupModels(manifest), variantFor: lookupVariants(manifest),
+        ...registryLookups(manifest) };
+}
+function registryLookups(manifest) {
+    const nameFor = lookupNames(manifest.registry);
+    return { nameFor, invisibleFor: lookupInvisible(manifest.invisible), registered: nameFor && (state => nameFor(state) !== undefined) };
+}
+  },
+  "./liquid.js": (require, exports) => {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.EMPTY = exports.BLOCKED = exports.FLOW_TOP_UV_BIAS = exports.FLOW_TOP_MATERIAL_OFFSET = exports.FIRST_LIQUID_MATERIAL = exports.LIQUID_SPRITES = void 0;
+exports.liquidMaterial = liquidMaterial;
+exports.liquidHeight = liquidHeight;
+exports.liquidSurface = liquidSurface;
+exports.liquidFrameAt = liquidFrameAt;
+exports.LIQUID_SPRITES = ["waterStill", "waterFlow", "lavaStill", "lavaFlow"];
+exports.FIRST_LIQUID_MATERIAL = 2;
+exports.FLOW_TOP_MATERIAL_OFFSET = exports.LIQUID_SPRITES.length;
+exports.FLOW_TOP_UV_BIAS = 1;
+exports.BLOCKED = -1;
+exports.EMPTY = 0;
+const SOURCE_HEIGHT = 8 / 9;
+const cardinal = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const topCorners = [[-0.5, -0.5], [-0.5, 0.5], [0.5, 0.5], [0.5, -0.5]];
+function liquidMaterial(kind, flowing, rotated) {
+    return exports.FIRST_LIQUID_MATERIAL + (kind === "lava" ? 2 : 0) + Number(flowing) + (rotated ? exports.FLOW_TOP_MATERIAL_OFFSET : 0);
+}
+function liquidHeight(level) {
+    return level >= 8 ? SOURCE_HEIGHT : (8 - level) / 9;
+}
+function averageCorner(center, x, z, diagonal) {
+    if (x === 1 || z === 1 || ((x > 0 || z > 0) && diagonal === 1))
+        return 1;
+    let sum = 0, weight = 0;
+    for (const h of [center, x, z, (x > 0 || z > 0) ? diagonal : exports.BLOCKED]) {
+        if (h < 0)
+            continue;
+        const w = h >= 0.8 ? 10 : 1;
+        sum += h * w;
+        weight += w;
+    }
+    return sum / weight;
+}
+function liquidSurface(level, sample) {
+    const own = liquidHeight(level);
+    const center = sample(0, 1, 0) > exports.EMPTY ? 1 : own;
+    const cell = (dx, dz) => {
+        const state = sample(dx, 0, dz);
+        if (state <= exports.EMPTY)
+            return state;
+        return sample(dx, 1, dz) > exports.EMPTY ? 1 : liquidHeight(state - 1);
+    };
+    const west = center === 1 ? 1 : cell(-1, 0);
+    const east = center === 1 ? 1 : cell(1, 0);
+    const north = center === 1 ? 1 : cell(0, -1);
+    const south = center === 1 ? 1 : cell(0, 1);
+    const corner = (x, z, sideX, sideZ) => center === 1 ? 1 : averageCorner(center, sideX, sideZ, cell(x, z));
+    const heights = [corner(-1, -1, west, north), corner(-1, 1, west, south),
+        corner(1, 1, east, south), corner(1, -1, east, north)];
+    let flowX = 0, flowZ = 0;
+    for (const [dx, dz] of cardinal) {
+        const adjacent = sample(dx, 0, dz);
+        let drop = 0;
+        if (adjacent > exports.EMPTY)
+            drop = own - liquidHeight(adjacent - 1);
+        else if (adjacent === exports.EMPTY) {
+            const below = sample(dx, -1, dz);
+            if (below > exports.EMPTY)
+                drop = own + SOURCE_HEIGHT - liquidHeight(below - 1);
+        }
+        flowX += dx * drop;
+        flowZ += dz * drop;
+    }
+    const length = Math.hypot(flowX, flowZ);
+    if (length < 1e-6)
+        return { heights, flowUv: undefined };
+    const x = flowX / length, z = flowZ / length;
+    const flowUv = topCorners.flatMap(([dx, dz]) => [
+        exports.FLOW_TOP_UV_BIAS + 0.5 + z * dx - x * dz,
+        exports.FLOW_TOP_UV_BIAS + 0.5 + x * dx + z * dz,
+    ]);
+    return { heights, flowUv };
+}
+function liquidFrameAt(frames, tick) {
+    const duration = frames.reduce((total, [, ticks]) => total + ticks, 0);
+    let offset = tick % duration;
+    for (const [tile, ticks] of frames) {
+        if (offset < ticks)
+            return { tile, remaining: ticks - offset };
+        offset -= ticks;
+    }
+    return { tile: frames[0][0], remaining: 1 };
 }
   },
   "./terrain.js": (require, exports) => {
@@ -5169,6 +5419,7 @@ const atlas_js_1 = require("./atlas.js");
 const entity_geometry_js_1 = require("./entity-geometry.js");
 const entity_skin_js_1 = require("./entity-skin.js");
 const entity_state_js_1 = require("./entity-state.js");
+const pack_source_js_1 = require("./pack-source.js");
 exports.MAX_CUSTOM_SKINS = 32;
 const MAX_FAILED_SKINS = 64;
 const MAX_PENDING_SKINS = 8;
@@ -5179,14 +5430,6 @@ exports.DYE_COLORS = [
     0xF9FFFE, 0xF9801D, 0xC74EBD, 0x3AB3DA, 0xFED83D, 0x80C71F, 0xF38BAA, 0x474F52,
     0x9D9D97, 0x169C9C, 0x8932B8, 0x3C44AA, 0x835432, 0x5E7C16, 0xB02E26, 0x1D1D21,
 ];
-async function bounded(response, limit) {
-    if (!response.ok)
-        throw new Error(`HTTP ${response.status}`);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.length > limit)
-        throw new Error("Entity pack file too large");
-    return bytes;
-}
 function parsePack(value) {
     const root = value;
     if (!root || typeof root !== "object")
@@ -5206,11 +5449,10 @@ function parsePack(value) {
     }
     return { width, height, rects };
 }
-async function loadEntityPack(deps, base = "/local-pack/") {
-    const init = { method: "GET", credentials: "omit", cache: "no-store", redirect: "error" };
+async function loadEntityPack(deps) {
     const [json, png] = await Promise.all([
-        deps.fetch(`${base}entities.json`, init).then(r => bounded(r, 16 * 1024)),
-        deps.fetch(`${base}entities.png`, init).then(r => bounded(r, 512 * 1024)),
+        deps.file("entities.json").then(r => (0, pack_source_js_1.readBounded)(r, 16 * 1024, "Entity pack file")),
+        deps.file("entities.png").then(r => (0, pack_source_js_1.readBounded)(r, 512 * 1024, "Entity pack file")),
     ]);
     const { width, height, rects } = parsePack(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(json)));
     const image = await deps.createImageBitmap(new Blob([png], { type: "image/png" }), { premultiplyAlpha: "none", colorSpaceConversion: "none" });

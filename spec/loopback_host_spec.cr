@@ -120,7 +120,7 @@ describe Host do
     response.body.should eq("/test")
     response.headers["Connection"].should eq("close")
     response.headers["Cache-Control"].should eq("no-store")
-    response.headers["Content-Security-Policy"].should eq("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+    response.headers["Content-Security-Policy"].should eq("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self' https://cdn.jsdelivr.net; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
   ensure
     host.try &.disable
   end

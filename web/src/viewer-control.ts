@@ -1,6 +1,6 @@
 import { outgoing } from "./chat.js";
 import { ControlMachine, type Mode } from "./control.js";
-import { InputState } from "./input.js";
+import { HotbarIntent, HotbarWheel, InputState, wheelHotbar, type WheelEvent } from "./input.js";
 import { buildClick, canHandBack, type ClickOp } from "./inventory.js";
 import type { Vec3 } from "./renderer.js";
 import type { Checkpoint, ControlInfo, InventorySnapshot, TerrainBatch } from "./wire.js";
@@ -44,6 +44,9 @@ function wrapDegrees(value: number): number {
 
 export class ViewerControl {
   private readonly input = new InputState();
+  private readonly hotbar = new HotbarIntent();
+  private readonly wheelSteps = new HotbarWheel();
+  private frameSeq = 0;
   private readonly machine: ControlMachine;
   private info: ControlInfo | null = null;
   private queued: number[][] = [];
@@ -61,6 +64,7 @@ export class ViewerControl {
   private pendingPause = false;
   private pauseSeq = 0;
   private chatting = false;
+  private chatFocusSent = false;
   private chatLocked = false;
   private chatId = Math.floor(Date.now() / 1000);
   private chatSending = false;
@@ -74,6 +78,7 @@ export class ViewerControl {
       exitLock: () => sink.unlock(),
       changed: (mode, previous) => {
         this.chatting = false;
+        this.chatFocusSent = false;
         this.input.setUi(this.machine.ui, this.now());
         this.settle = Infinity;
         this.playSeq = 0;
@@ -126,11 +131,14 @@ export class ViewerControl {
     this.queued = [];
     this.shot = null;
     this.sequence = 0;
+    this.frameSeq = 0;
+    this.hotbar.clear();
     this.settle = 0;
     this.denied = false;
     this.pendingPause = false;
     this.pauseSeq = 0;
     this.chatting = false;
+    this.chatFocusSent = false;
     this.machine.setGrant(null);
     this.sink.inventory(null);
     this.sink.marker(null);
@@ -155,6 +163,8 @@ export class ViewerControl {
       this.queued = [];
       this.shot = null;
       this.sequence = 0;
+      this.frameSeq = 0;
+      this.hotbar.clear();
       this.settle = 0;
       this.notice = "";
       this.denied = false;
@@ -164,6 +174,7 @@ export class ViewerControl {
       this.settle = 0;
     }
     this.info = control;
+    this.hotbar.acked(control.ack, this.now());
     if (this.machine.mode === "inventory" && this.closable()) this.notice = "";
     if (this.shot && control.ack >= this.shot.seq) this.shot = null;
     if (this.pauseSeq && control.ack >= this.pauseSeq) {
@@ -182,6 +193,34 @@ export class ViewerControl {
   }
 
   outbound(): Record<string, unknown> | null {
+    const frame = this.nextFrame();
+    this.frameSeq = frame ? frame.i[1] : 0;
+    return frame;
+  }
+
+  settled(): void {
+    const seq = this.frameSeq;
+    this.frameSeq = 0;
+    const ack = this.info?.ack ?? 0;
+    if (seq && ack < seq) this.hotbar.refused(ack);
+  }
+
+  showHotbar(selected: number | null): void {
+    this.hotbar.observe(selected, this.now());
+  }
+
+  wheel(event: WheelEvent, locked: boolean): void {
+    const now = this.now();
+    wheelHotbar(event, {
+      captured: locked && this.machine.mode === "play",
+      ready: this.playReady,
+      now,
+      wheel: this.wheelSteps,
+      step: steps => this.input.wheel(steps),
+    });
+  }
+
+  private nextFrame(): { i: number[] } | null {
     const grant = this.machine.grant;
     if (grant === null) return null;
     const now = this.now();
@@ -198,7 +237,10 @@ export class ViewerControl {
       this.notice = "";
       this.render();
     }
-    if (mode === "play" && this.chatting && this.playAcked) return { i: [grant, seq, KIND.chat] };
+    if (mode === "play" && this.chatting && this.playAcked) {
+      this.chatFocusSent = true;
+      return { i: [grant, seq, KIND.chat] };
+    }
     if (mode === "play" && this.pendingPause) {
       this.pauseSeq ||= seq;
       return { i: [grant, seq, KIND.pause] };
@@ -209,12 +251,15 @@ export class ViewerControl {
       const frame = this.input.frame(now);
       if (!this.playAcked) {
         if (frame.iceToggle) this.input.requeueIce();
+        this.input.requeueSlot(frame.slot, frame.steps);
         this.playSeq ||= seq;
         return { i: [grant, seq, KIND.play, 0, 0, 0, 0, -1] };
       }
       if (frame.iceToggle) frame.taps |= 8;
+      const slot = this.hotbar.resolve(frame.slot, frame.steps, now);
+      if (slot !== null) this.hotbar.sent(seq, slot);
       const dyaw = frame.dyaw + (frame.snap ? this.snapDelta(frame.snap) : 0);
-      return { i: [grant, seq, KIND.play, frame.keys, centi(dyaw, 18000), centi(frame.dpitch, 9000), frame.taps, frame.slot ?? -1] };
+      return { i: [grant, seq, KIND.play, frame.keys, centi(dyaw, 18000), centi(frame.dpitch, 9000), frame.taps, slot ?? -1] };
     }
     return { i: [grant, seq, mode === "inventory" ? KIND.inventory : KIND.pause] };
   }
@@ -247,6 +292,7 @@ export class ViewerControl {
   }
 
   lockChanged(locked: boolean): void {
+    this.wheelSteps.reset();
     if (locked) this.denied = false;
     const playing = this.machine.mode === "play";
     this.machine.lockChanged(locked);
@@ -260,6 +306,10 @@ export class ViewerControl {
     this.denied = true;
     this.notice = "The browser denied mouse capture. Try again.";
     this.render();
+  }
+
+  get playReady(): boolean {
+    return this.machine.mode === "play" && this.playAcked && !this.chatting;
   }
 
   get chatOpen(): boolean {
@@ -281,6 +331,11 @@ export class ViewerControl {
   closeChat(): void {
     if (!this.chatting) return;
     this.chatting = false;
+    if (this.chatFocusSent) {
+      this.chatFocusSent = false;
+      this.playSeq = 0;
+      this.playAcked = false;
+    }
     this.chatSeed = this.chatNote = "";
     this.input.setUi(this.machine.ui, this.now());
     if (this.chatLocked) this.machine.resumeLock();
@@ -424,6 +479,7 @@ export class ViewerControl {
   }
 
   focusLost(): void {
+    this.wheelSteps.reset();
     this.input.clear(this.now());
     this.machine.focusLost();
   }

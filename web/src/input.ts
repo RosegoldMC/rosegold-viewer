@@ -1,3 +1,5 @@
+import { VISIBLE_INTERVAL_MS } from "./feed.js";
+
 export const KEY = { forward: 1, back: 2, left: 4, right: 8, sneak: 16, jump: 32, attack: 64, use: 128, sprint: 256 } as const;
 export type Ui = "play" | "menu" | "inventory";
 
@@ -8,6 +10,7 @@ export interface InputFrame {
   dpitch: number;
   snap: -1 | 0 | 1;
   slot: number | null;
+  steps: number;
   iceToggle: boolean;
   ui: Ui;
 }
@@ -31,6 +34,117 @@ function clamp(value: number, limit: number): number {
   return Math.max(-limit, Math.min(limit, value));
 }
 
+const WHEEL_PIXELS_PER_STEP = 100;
+const WHEEL_IDLE_MS = 1500;
+const HOTBAR_SLOTS = 9;
+export const HOTBAR_SETTLE_MS = 1000;
+export const HOTBAR_MAX_CLAIMS = Math.ceil(HOTBAR_SETTLE_MS / VISIBLE_INTERVAL_MS) + 1;
+
+function validSlot(slot: number): boolean {
+  return Number.isInteger(slot) && slot >= 0 && slot < HOTBAR_SLOTS;
+}
+
+function wrapSlot(slot: number): number {
+  return ((slot % HOTBAR_SLOTS) + HOTBAR_SLOTS) % HOTBAR_SLOTS;
+}
+
+type HotbarClaim = { seq: number; slot: number; ackedAt: number | null };
+
+export class HotbarIntent {
+  private hud: number | null = null;
+  private claims: HotbarClaim[] = [];
+
+  clear(): void {
+    this.claims = [];
+  }
+
+  resolve(slot: number | null, steps: number, now: number): number | null {
+    if (steps === 0) return slot;
+    this.expire(now);
+    const base = slot ?? this.claims.at(-1)?.slot ?? this.hud;
+    if (base === null) return null;
+    const to = wrapSlot(base + steps);
+    return slot === null && to === base ? null : to;
+  }
+
+  sent(seq: number, slot: number): void {
+    if (!validSlot(slot)) return;
+    this.claims.push({ seq, slot, ackedAt: null });
+    if (this.claims.length > HOTBAR_MAX_CLAIMS) this.claims.shift();
+  }
+
+  acked(ack: number, now: number): void {
+    for (const claim of this.claims) if (claim.ackedAt === null && claim.seq <= ack) claim.ackedAt = now;
+    this.expire(now);
+  }
+
+  refused(ack: number): void {
+    this.claims = this.claims.filter(claim => claim.seq <= ack);
+  }
+
+  observe(selected: number | null, now: number): void {
+    if (selected === this.hud) return;
+    this.hud = selected;
+    this.expire(now);
+    const echo = selected === null ? -1 : this.claims.findIndex(claim => claim.slot === selected);
+    this.claims = echo < 0 ? [] : this.claims.slice(echo + 1);
+  }
+
+  private expire(now: number): void {
+    this.claims = this.claims.filter(claim => claim.ackedAt === null || now < claim.ackedAt + HOTBAR_SETTLE_MS);
+  }
+}
+
+export class HotbarWheel {
+  private remainder = 0;
+  private lastAt = -Infinity;
+
+  reset(): void {
+    this.remainder = 0;
+    this.lastAt = -Infinity;
+  }
+
+  steps(deltaY: number, deltaMode: number, now: number): number {
+    if (!Number.isFinite(deltaY) || deltaY === 0) return 0;
+    let steps: number;
+    if (deltaMode !== 0 || Math.abs(deltaY) >= WHEEL_PIXELS_PER_STEP) {
+      this.remainder = 0;
+      steps = Math.sign(deltaY);
+    } else {
+      if (now - this.lastAt > WHEEL_IDLE_MS || this.remainder * deltaY < 0) this.remainder = 0;
+      this.remainder += deltaY;
+      steps = Math.trunc(this.remainder / WHEEL_PIXELS_PER_STEP);
+      this.remainder -= steps * WHEEL_PIXELS_PER_STEP;
+    }
+    this.lastAt = now;
+    return steps || 0;
+  }
+}
+
+export interface WheelEvent {
+  ctrlKey: boolean;
+  deltaY: number;
+  deltaMode: number;
+  preventDefault(): void;
+}
+
+export interface WheelEnv {
+  captured: boolean;
+  ready: boolean;
+  now: number;
+  wheel: HotbarWheel;
+  step(steps: number): void;
+}
+
+export function wheelHotbar(event: WheelEvent, env: WheelEnv): void {
+  if (!env.captured) return;
+  event.preventDefault();
+  if (event.ctrlKey || !env.ready) return;
+  const deltaMode = event.deltaMode;
+  const steps = env.wheel.steps(event.deltaY, deltaMode, env.now);
+  if (steps) env.step(steps);
+}
+
 export class InputState {
   private down = new Set<string>();
   private buttons = new Set<number>();
@@ -41,6 +155,7 @@ export class InputState {
   private dpitch = 0;
   private snap: -1 | 0 | 1 = 0;
   private slot: number | null = null;
+  private steps = 0;
   private iceToggle = false;
   private last = 0;
 
@@ -90,11 +205,22 @@ export class InputState {
     this.dyaw = this.dpitch = 0;
     this.snap = 0;
     this.slot = null;
+    this.steps = 0;
     this.iceToggle = false;
   }
 
   requeueIce(): void {
     if (this.ui === "play") this.iceToggle = true;
+  }
+
+  requeueSlot(slot: number | null, steps: number): void {
+    if (this.ui !== "play" || this.slot !== null || this.steps !== 0) return;
+    this.slot = slot;
+    this.steps = steps;
+  }
+
+  wheel(steps: number): void {
+    if (this.ui === "play") this.steps += steps;
   }
 
   keyDown(code: string, now: number, repeat = false): void {
@@ -114,6 +240,7 @@ export class InputState {
     const digit = /^Digit([1-9])$/.exec(code);
     if (digit) {
       this.slot = Number(digit[1]) - 1;
+      this.steps = 0;
       return;
     }
     if (!(code in movement)) return;
@@ -187,6 +314,7 @@ export class InputState {
       dpitch: clamp(this.dpitch, MAX_FRAME_PITCH),
       snap: this.snap,
       slot: this.slot,
+      steps: play ? this.steps : 0,
       iceToggle: play && this.iceToggle,
       ui: this.ui,
     };
@@ -194,6 +322,7 @@ export class InputState {
     this.dyaw = this.dpitch = 0;
     this.snap = 0;
     this.slot = null;
+    this.steps = 0;
     this.iceToggle = false;
     return frame;
   }

@@ -65,6 +65,10 @@ For a URL that stays the same across restarts, pass a fixed `port:` to `Host.new
 
 Check **Remember me** when pairing to save the secret in this browser and pair automatically the next time you open the same URL. Detach and uncheck it to forget the secret. Opening or reloading a remembered tab takes over the viewer from any other tab and ends manual control there. Only use it on a browser you trust, and don't serve other local web apps on the viewer's port.
 
+### Using rosegold-civmc
+
+Scripts on the [rosegold-civmc](https://github.com/RosegoldMC/civmc.cr) facade don't mount the viewer themselves. Use `require "rosegold-civmc/viewer"` and call `bot.start_viewer(port: nil, textures: :vanilla)`; both arguments are optional. It returns the URL, or `nil` if the listener didn't start. After a successful start, starting again raises until you call `bot.stop_viewer`. It prints the URL and a generated pairing secret only when `ROSEGOLD_VIEWER_SECRET` is unset and stdout is a terminal. Otherwise nothing is printed: the operator, not the script, sets `ROSEGOLD_VIEWER_SECRET` to 64 lowercase hex characters beforehand and pairs with it at the returned URL. See the facade's [browser viewer](https://github.com/RosegoldMC/civmc.cr#browser-viewer) section. The viewer there is loopback-only and read-only, so mounting, `Host#bind`, `pack_directory`, manual controls and the HTTPS setup don't apply.
+
 ## Where the textures come from
 
 The viewer is textured out of the box. The browser downloads the pack for the bot's Minecraft version from [rosegold-viewer-packs](https://github.com/RosegoldMC/rosegold-viewer-packs) on jsDelivr, checks every file against a SHA-256 hash pinned in this shard, and keeps it in its cache for later visits. Nothing is downloaded by the bot, and nothing is embedded in the binary.

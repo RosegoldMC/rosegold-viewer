@@ -64,6 +64,10 @@ Keep one host outside `Bot.run` and bind each new session to it, so the viewer s
 
 The example prints the pairing details only on an interactive terminal, so the secret doesn't end up in a log. You can also call `viewer.enable` later in the script. The host listens on loopback by default.
 
+### Using rosegold-civmc
+
+On the [rosegold-civmc](https://github.com/RosegoldMC/civmc.cr) facade, skip step 3. Use `require "rosegold-civmc/viewer"` and call `bot.start_viewer(port: nil, textures: :vanilla)` (both arguments are optional), which returns the URL or `nil` if the listener didn't start. After a successful start, starting again raises until you call `bot.stop_viewer`. It prints the URL and a generated pairing secret only when `ROSEGOLD_VIEWER_SECRET` is unset and stdout is a terminal. Otherwise nothing is printed: the operator, not the script, sets `ROSEGOLD_VIEWER_SECRET` to 64 lowercase hex characters beforehand and pairs with it at the returned URL. See the facade's [browser viewer](https://github.com/RosegoldMC/civmc.cr#browser-viewer) section. That viewer is loopback-only and read-only: mounting, `Host#bind`, `pack_directory`, manual controls and private HTTPS don't apply.
+
 ## 4. Open it
 
 Open the printed URL and enter the separate pairing secret. A read-only browser can come and go without interrupting the bot.

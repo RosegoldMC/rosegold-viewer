@@ -14,5 +14,5 @@ shards:
 
   rosegold:
     git: https://github.com/rosegoldmc/rosegold.cr.git
-    version: 0.11.1+git.commit.225f3ddee082412afa9f063d1bd8e22998294367
+    version: 0.11.1+git.commit.e147ddab7681db06ff7496425b8feb574fca1623
 

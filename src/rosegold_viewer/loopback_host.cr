@@ -46,22 +46,26 @@ module RosegoldViewer
 
     # If already enabled, returns the current URL and keeps its original handler.
     # The handler must finish promptly. Disable closes socket I/O but cannot interrupt application code.
-    def enable(https : HTTPS? = nil, *, port : Int32? = nil, &handler : Request -> Reply) : String?
+    # *bind_address* serves plain HTTP on another IPv4 address, such as "0.0.0.0" for every interface.
+    # Off loopback, any IPv4 literal, `localhost`, or `.local` name is accepted as Host, so pages
+    # served from other DNS names cannot reach it.
+    def enable(https : HTTPS? = nil, *, port : Int32? = nil, bind_address : String? = nil, &handler : Request -> Reply) : String?
       if current = @generation
         return current.url if current.active?
       end
 
       secure = {https, https.context} if https
-      listener = TCPServer.new(https.try(&.bind_address) || ADDRESS, https.try(&.port) || port || 0, backlog: MAX_CONNECTIONS)
+      address = https.try(&.bind_address) || bind_address || ADDRESS
+      listener = TCPServer.new(address, https.try(&.port) || port || 0, backlog: MAX_CONNECTIONS)
       if !https && !port && listener.local_address.port == @previous_port
         previous = listener
         begin
-          listener = TCPServer.new(ADDRESS, 0, backlog: MAX_CONNECTIONS)
+          listener = TCPServer.new(address, 0, backlog: MAX_CONNECTIONS)
         ensure
           previous.close
         end
       end
-      generation = Generation.new(listener, handler, @idle_timeout, @phase_timeout, secure)
+      generation = Generation.new(listener, handler, @idle_timeout, @phase_timeout, secure, open: !https && !listener.local_address.loopback?)
       @generation = generation
       @previous_port = listener.local_address.port unless https || port
       generation.start
@@ -166,13 +170,14 @@ module RosegoldViewer
       @tls : OpenSSL::SSL::Context::Server?
 
       def initialize(@listener : TCPServer, @handler : Request -> Reply, @idle_timeout : Time::Span, @phase_timeout : Time::Span,
-                     secure : Tuple(HTTPS, OpenSSL::SSL::Context::Server)? = nil)
+                     secure : Tuple(HTTPS, OpenSSL::SSL::Context::Server)? = nil, *, @open = false)
         if secure
           https, @tls = secure
           @url = https.origin
           @authority = https.authority
         else
-          @authority = "#{ADDRESS}:#{@listener.local_address.port}"
+          address = @listener.local_address.address
+          @authority = "#{address == "0.0.0.0" ? ADDRESS : address}:#{@listener.local_address.port}"
           @url = "http://#{@authority}"
         end
       end
@@ -289,7 +294,7 @@ module RosegoldViewer
 
       private def dispatch(connection : Connection, head : HTTP::Request) : Reply
         headers = head.headers
-        return Reply.new(:forbidden) unless exact_header?(headers, "Host", @authority)
+        authority = request_authority(headers) || return Reply.new(:forbidden)
         return Reply.new(:method_not_allowed) unless head.method.in?("GET", "POST")
         target = head.resource
         return Reply.new(:bad_request) unless target.starts_with?('/') && !target.starts_with?("//") && !target.includes?('#')
@@ -308,7 +313,7 @@ module RosegoldViewer
         return Reply.new(:payload_too_large) if length > body_limit
 
         if head.method == "POST" || (@tls && headers.has_key?("Origin"))
-          return Reply.new(:forbidden) unless exact_header?(headers, "Origin", @url)
+          return Reply.new(:forbidden) unless exact_header?(headers, "Origin", @open ? "http://#{authority}" : @url)
         end
 
         if head.method == "GET"
@@ -325,6 +330,24 @@ module RosegoldViewer
         @post_times.push(now)
         @post_in_flight = connection
         invoke(connection, head, length.to_i)
+      end
+
+      private def request_authority(headers : HTTP::Headers) : String?
+        return @authority if exact_header?(headers, "Host", @authority)
+        return unless @open && (values = headers.get?("Host")) && values.size == 1
+        authority = values.first
+        name, colon, port = authority.rpartition(':')
+        name, port = authority, "80" if colon.empty?
+        return unless port == @listener.local_address.port.to_s
+        authority if name == "localhost" || canonical_ipv4?(name) || local_name?(name)
+      end
+
+      private def canonical_ipv4?(name : String) : Bool
+        Socket::IPAddress.valid_v4?(name) && Socket::IPAddress.new(name, 0).address == name
+      end
+
+      private def local_name?(name : String) : Bool
+        name.bytesize <= 253 && name.ends_with?(".local") && name.split('.').all?(&.matches?(/\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/))
       end
 
       private def exact_header?(headers : HTTP::Headers, name : String, value : String) : Bool

@@ -34,7 +34,7 @@ Add the shard to your bot's `shard.yml`:
 dependencies:
   rosegold-viewer:
     github: RosegoldMC/rosegold-viewer
-    version: ~> 0.4.0
+    version: ~> 0.5.0
 ```
 
 After `shards install`, require Rosegold first (`rosegold/26.1`, `rosegold/26.3`, or `rosegold`). If you already have a `bot`, call `viewer = RosegoldViewer.mount(bot)` and then `viewer.enable` when you want to attach. For a reconnecting script, keep one host outside `Bot.run` and bind each new session to it:
@@ -62,6 +62,8 @@ end
 Open the URL and enter the separate secret. The host listens on loopback by default. The example skips the listener when stdout is redirected so the secret won't end up in a log. You can also call `viewer.enable` later in the script. A read-only browser can come and go without interrupting the bot.
 
 For a URL that stays the same across restarts, pass a fixed `port:` to `Host.new` or `RosegoldViewer.mount`. If the port is taken, `enable` returns `nil`. With HTTPS, leave `port:` unset and configure the port in the origin. Pass `secret:` with the same 64-character lowercase hex value each time to keep the pairing secret; store it somewhere private. Without these options, the host picks a new loopback port and secret each time it starts.
+
+To watch from another device on your network, pass `bind_address: "0.0.0.0"` (or one interface's IPv4 address) with a fixed `port:`. Open `http://<bot-machine-ip>:<port>`; the host also answers to `localhost` and `.local` names, but not other DNS names. This is plain HTTP, so the pairing secret and the game view cross the network unencrypted, and anyone with the secret can control the bot when the script allows it. Use it only on a network you trust, or use HTTPS.
 
 Check **Remember me** when pairing to save the secret in this browser and pair automatically the next time you open the same URL. Detach and uncheck it to forget the secret. Opening or reloading a remembered tab takes over the viewer from any other tab and ends manual control there. Only use it on a browser you trust, and don't serve other local web apps on the viewer's port.
 

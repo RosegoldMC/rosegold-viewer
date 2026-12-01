@@ -215,6 +215,31 @@ describe Host do
     host.try &.disable
   end
 
+  it "accepts LAN Host names off loopback and matches POST Origin to the Host" do
+    host = Host.new
+    calls = 0
+    url = host.enable(bind_address: "0.0.0.0") { calls += 1; Reply.new }.not_nil!
+    url.should start_with("http://127.0.0.1:")
+    port = URI.parse(url).port
+    ["127.0.0.1", "192.168.1.20", "localhost", "raspberrypi.local"].each do |name|
+      roundtrip(url, request_head("http://#{name}:#{port}")).status.should eq(HTTP::Status::OK)
+    end
+    calls.should eq(4)
+    ["evil.example", "192.168.1.20.nip.io", "01.2.3.4", "Pi.local"].each do |name|
+      roundtrip(url, request_head("http://#{name}:#{port}")).status.should eq(HTTP::Status::FORBIDDEN)
+    end
+    roundtrip(url, request_head("http://192.168.1.20:#{port.not_nil! + 1}")).status.should eq(HTTP::Status::FORBIDDEN)
+    roundtrip(url, request_head("http://192.168.1.20")).status.should eq(HTTP::Status::FORBIDDEN)
+    lan = "http://192.168.1.20:#{port}"
+    roundtrip(url, control_head(lan, origin: url)).status.should eq(HTTP::Status::FORBIDDEN)
+    roundtrip(url, control_head(lan, origin: "http://evil.example")).status.should eq(HTTP::Status::FORBIDDEN)
+    calls.should eq(4)
+    roundtrip(url, control_head(lan)).status.should eq(HTTP::Status::OK)
+    calls.should eq(5)
+  ensure
+    host.try &.disable
+  end
+
   it "rejects invalid framing before waiting for any body bytes" do
     host = Host.new
     calls = 0

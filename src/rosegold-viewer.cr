@@ -13,7 +13,8 @@ module RosegoldViewer
   # reconnect that yields a new bot. *textures* is `:vanilla` or `:ocd`, downloaded by the browser
   # from cdn.jsdelivr.net; *pack_directory* serves a locally built pack instead.
   def self.mount(bot : Rosegold::Bot, *, textures : Textures = :vanilla, pack_directory : String? = nil, https : HTTPS? = nil,
-                 lease_timeout : Time::Span = 15.seconds, port : Int32? = nil, secret : String? = nil) : Host
-    Host.new(lease_timeout, https: https, textures: textures, pack_directory: pack_directory, port: port, secret: secret).tap(&.bind(bot))
+                 lease_timeout : Time::Span = 15.seconds, port : Int32? = nil, secret : String? = nil, bind_address : String? = nil) : Host
+    Host.new(lease_timeout, https: https, textures: textures, pack_directory: pack_directory, port: port, secret: secret,
+      bind_address: bind_address).tap(&.bind(bot))
   end
 end

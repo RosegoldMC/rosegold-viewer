@@ -15,7 +15,7 @@ In your bot's `shard.yml`:
 dependencies:
   rosegold-viewer:
     github: RosegoldMC/rosegold-viewer
-    version: ~> 0.4.0
+    version: ~> 0.5.0
 ```
 
 Then run `shards install`.
@@ -62,7 +62,7 @@ end
 
 Keep one host outside `Bot.run` and bind each new session to it, so the viewer survives reconnects. If you already have a single `bot`, `RosegoldViewer.mount(bot)` returns a bound host that you start with `viewer.enable`.
 
-The example prints the pairing details only on an interactive terminal, so the secret doesn't end up in a log. You can also call `viewer.enable` later in the script. The host listens on loopback by default.
+The example prints the pairing details only on an interactive terminal, so the secret doesn't end up in a log. You can also call `viewer.enable` later in the script. The host listens on loopback by default; see [Connecting from a phone](private-access.md) to open it to your network.
 
 ### Using rosegold-civmc
 

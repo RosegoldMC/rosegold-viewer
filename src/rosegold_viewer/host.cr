@@ -49,13 +49,18 @@ module RosegoldViewer
 
     # *textures* picks the pack that viewer browsers download from cdn.jsdelivr.net, checked against
     # pinned SHA-256 hashes. *pack_directory* is a locally built pack (see `Pack`) served from this host
-    # instead, with no CDN request. *https* is required to expose the viewer beyond loopback.
+    # instead, with no CDN request. *bind_address* serves plain HTTP beyond loopback, for example
+    # "0.0.0.0"; the pairing secret then crosses the network unencrypted. *https* serves it over TLS.
     def initialize(@lease_timeout : Time::Span = 15.seconds, *, @https : HTTPS? = nil, @textures : Textures = :vanilla,
-                   pack_directory : String? = nil, @port : Int32? = nil, @secret : String? = nil)
+                   pack_directory : String? = nil, @port : Int32? = nil, @secret : String? = nil, @bind_address : String? = nil)
       raise ArgumentError.new("Lease timeout must be positive") unless @lease_timeout.positive?
       if port = @port
         raise ArgumentError.new("Port must be in 1..65535") unless (1..65535).includes?(port)
         raise ArgumentError.new("Port cannot be set with HTTPS") if @https
+      end
+      if bind_address = @bind_address
+        raise ArgumentError.new("Bind address must be an IPv4 address") unless Socket::IPAddress.valid_v4?(bind_address) && Socket::IPAddress.new(bind_address, 0).address == bind_address
+        raise ArgumentError.new("Bind address cannot be set with HTTPS") if @https
       end
       if secret = @secret
         raise ArgumentError.new("Pairing secret must be 64 lowercase hexadecimal characters") unless /\A[0-9a-f]{64}\z/.matches?(secret)
@@ -98,7 +103,7 @@ module RosegoldViewer
       end
 
       @generation = generation = Generation.new(@secret || Random::Secure.hex(32))
-      url = @transport.enable(@https, port: @port) { |request| respond(generation, request) }
+      url = @transport.enable(@https, port: @port, bind_address: @bind_address) { |request| respond(generation, request) }
       unless url
         stop
         return

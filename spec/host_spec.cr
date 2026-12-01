@@ -209,6 +209,10 @@ describe RosegoldViewer::Host do
     end
     https = RosegoldViewer::HTTPS.new(bind_address: "127.0.0.1", origin: "https://viewer.test:8443", certificate_chain: "unused", private_key: "unused")
     expect_raises(ArgumentError) { RosegoldViewer::Host.new(https: https, port: 8443) }
+    expect_raises(ArgumentError) { RosegoldViewer::Host.new(https: https, bind_address: "0.0.0.0") }
+    ["", "::", "localhost", "192.168.001.1"].each do |address|
+      expect_raises(ArgumentError) { RosegoldViewer::Host.new(bind_address: address) }
+    end
   end
 
   it "validates the configured secret without exposing it" do

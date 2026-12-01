@@ -467,6 +467,23 @@ describe Host do
     end
   end
 
+  it "allows asset replies above the control response limit and rejects the rest" do
+    host = Host.new(phase_timeout: 5.seconds)
+    payload = "x" * (2 * 1024 * 1024)
+    url = host.enable do |request|
+      case request.path
+      when "/asset" then Reply.new(body: payload, asset: true)
+      when "/huge"  then Reply.new(body: "x" * (Host::MAX_ASSET_BYTES + 1), asset: true)
+      else               Reply.new(body: payload)
+      end
+    end.not_nil!
+    roundtrip(url, request_head(url, target: "/asset")).body.bytesize.should eq payload.bytesize
+    roundtrip(url, request_head(url, target: "/control")).status.should eq(HTTP::Status::INTERNAL_SERVER_ERROR)
+    roundtrip(url, request_head(url, target: "/huge")).status.should eq(HTTP::Status::INTERNAL_SERVER_ERROR)
+  ensure
+    host.try &.disable
+  end
+
   it "closes a socket with a response stalled on a non-reading peer" do
     host = Host.new(idle_timeout: 5.seconds, phase_timeout: 5.seconds)
     payload = "x" * (1024 * 1024)

@@ -10,18 +10,21 @@ module RosegoldViewer
   # The owner and all host fibers must use the same scheduler thread.
   # Local processes can forge Host and Origin. The handler must authenticate sensitive requests.
   class LoopbackHost
-    private Log                  = ::Log.for(self)
-    private ADDRESS              = "127.0.0.1"
-    private MAX_CONNECTIONS      =    8
-    private MAX_REQUEST_LINE     = 2048
-    private MAX_HEADERS          = 8192
-    private MAX_CONTROL_BYTES    =  128
-    private MAX_RESPONSE_BYTES   = 1024 * 1024
+    private Log                = ::Log.for(self)
+    private ADDRESS            = "127.0.0.1"
+    private MAX_CONNECTIONS    =    8
+    private MAX_REQUEST_LINE   = 2048
+    private MAX_HEADERS        = 8192
+    private MAX_CONTROL_BYTES  =  128
+    private MAX_RESPONSE_BYTES = 1024 * 1024
+    # Local pack assets, already bounded by Pack's per-file limits.
+    MAX_ASSET_BYTES      = 16 * 1024 * 1024
     private MAX_CONTENT_TYPE     = 128
     private MAX_POSTS_PER_SECOND =  20
     private CSP                  = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self' https://cdn.jsdelivr.net; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
 
-    record Reply, status : HTTP::Status = HTTP::Status::OK, body : String | Bytes = "", content_type : String = "text/plain; charset=utf-8"
+    # *asset* raises the body limit to MAX_ASSET_BYTES; reserve it for known pack files.
+    record Reply, status : HTTP::Status = HTTP::Status::OK, body : String | Bytes = "", content_type : String = "text/plain; charset=utf-8", asset : Bool = false
 
     class Request
       delegate method, resource, path, headers, to: @head
@@ -381,7 +384,7 @@ module RosegoldViewer
       private def send_reply(socket : IO, reply : Reply) : Bool
         body = reply.body
         body_size = body.is_a?(String) ? body.bytesize : body.size
-        if body_size > MAX_RESPONSE_BYTES || !(200..599).includes?(reply.status.code) || !valid_content_type?(reply.content_type)
+        if body_size > (reply.asset ? MAX_ASSET_BYTES : MAX_RESPONSE_BYTES) || !(200..599).includes?(reply.status.code) || !valid_content_type?(reply.content_type)
           Log.warn { "Invalid viewer response" }
           reply = Reply.new(:internal_server_error)
           body = ""

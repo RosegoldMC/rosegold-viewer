@@ -10,18 +10,18 @@ The browser doesn't log into Minecraft. Your Crystal bot holds the game connecti
 
 Rosegold receives the server's packets and updates the bot's world. The shard's feed reads that state and sends terrain, entity and HUD updates to a paired browser. The TypeScript frontend uses bounded HTTP polling: `/session` pairs the browser and `/next` requests the next batch. No relay service or WebSocket server is required.
 
-The browser builds geometry and draws it directly with WebGL 2. The terrain atlas supplies block faces and item icons. Separate entity textures and GUI sprites supply the animals and inventory UI. The browser fetches them from one pack source and no client JAR or resource-pack ZIP needs to be uploaded. The renderer supports selected block and entity models, not every feature of a vanilla client or every custom resource pack.
+The browser builds geometry and draws it directly with WebGL 2. The terrain atlas supplies block faces and item icons. Separate entity textures and GUI sprites supply the animals and inventory UI. The browser fetches them from one pack source and no client JAR or resource-pack ZIP needs to be uploaded. The pack builder bakes every block state from the game's blockstate and model files ahead of time, so the browser only meshes ready-made quads. Block entities without model geometry, biome colors and lighting are still approximations.
 
 ## Where packs come from
 
-Once the feed reports the bot's protocol, the browser asks the host for `/pack.json?protocol=<n>`. Without a `pack_directory`, the answer names the chosen pack (`vanilla` or `ocd`) in [rosegold-viewer-packs](https://github.com/RosegoldMC/rosegold-viewer-packs) at tag `v1` on jsDelivr, with the SHA-256 of every file. The browser fetches each file with subresource integrity, no credentials, no referrer, and no redirects, so a changed byte is rejected before it's decoded. The tag is immutable, so jsDelivr serves the files with long-lived cache headers and a reload comes from the browser cache. GUI sprites become blob URLs only after they pass that check.
+Once the feed reports the bot's protocol, the browser asks the host for `/pack.json?protocol=<n>`. Without a `pack_directory`, the answer names the chosen pack (`vanilla` or `ocd`) in [rosegold-viewer-packs](https://github.com/RosegoldMC/rosegold-viewer-packs) at tag `v3` on jsDelivr, with the SHA-256 of every file. The browser fetches each file with subresource integrity, no credentials, no referrer, and no redirects, so a changed byte is rejected before it's decoded. The tag is immutable, so jsDelivr serves the files with long-lived cache headers and a reload comes from the browser cache. GUI sprites become blob URLs only after they pass that check.
 
 With a `pack_directory`, `/pack.json` points at `/local-pack/` and the host serves that directory instead. The page's content security policy allows connections to cdn.jsdelivr.net and images from blob URLs; player skins are always served by the host.
 
 `src/rosegold_viewer/pack_index.cr` holds the pinned hashes. It's generated from the packs repo's `manifest.json`:
 
 ```sh
-crystal run tools/pack-index.cr -- /path/to/rosegold-viewer-packs/manifest.json v1
+crystal run tools/pack-index.cr -- /path/to/rosegold-viewer-packs/manifest.json v3
 ```
 
 Add `--check` to fail instead of writing when the file is stale. A rebuilt pack gets a new tag in the packs repo, then a regenerated index here.

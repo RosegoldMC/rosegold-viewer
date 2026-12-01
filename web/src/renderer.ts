@@ -3,7 +3,7 @@ import type { EntityLayer } from "./entity-layer.js";
 import type { Atlas } from "./atlas.js";
 import { BREAK_STAGES, TILE_SIZE } from "./atlas.js";
 import { FIRST_LIQUID_MATERIAL, FLOW_TOP_MATERIAL_OFFSET, LIQUID_SPRITES, liquidFrameAt } from "./liquid.js";
-import { CUBE_VERTICES, describeMissingTexture, SECTION_SIZE, Terrain, VERTEX_POSITION_SCALE, SHADE_OFFSET, VERTEX_STRIDE, VERTEX_UV_SCALE, fillCube, sectionKey, type SectionPosition } from "./terrain.js";
+import { CUBE_VERTICES, describeMissingTexture, SECTION_SIZE, Terrain, TRANSLUCENT_MATERIAL, VERTEX_POSITION_SCALE, SHADE_OFFSET, VERTEX_STRIDE, VERTEX_UV_SCALE, fillCube, sectionKey, type SectionPosition } from "./terrain.js";
 
 export type { SectionPosition, Vec3 };
 export type RendererStatus = "ready" | "unavailable" | "lost";
@@ -48,6 +48,10 @@ interface Mesh {
 }
 
 const breakVertexStride = 10 * Float32Array.BYTES_PER_ELEMENT;
+// Remeshing is metered so a burst of dense sections spreads over frames instead of stalling one.
+const MESH_FRAME_MS = 12;
+const MESH_FRAME_BYTES = 64 * 1024 * 1024;
+const MAX_RESIDENT_BYTES = 768 * 1024 * 1024;
 const pathVertexStride = 6 * Float32Array.BYTES_PER_ELEMENT;
 
 const vertexSource = `#version 300 es
@@ -102,7 +106,8 @@ void main() {
   if (u_textured && v_tile.x < 254.5) {
     vec2 tile = v_tile;
     vec2 local = v_local;
-    if (v_material >= ${FIRST_LIQUID_MATERIAL}.0) {
+    bool liquid = v_material >= ${FIRST_LIQUID_MATERIAL}.0 && v_material < ${TRANSLUCENT_MATERIAL}.0;
+    if (liquid) {
       int sprite = int(v_material) - ${FIRST_LIQUID_MATERIAL};
       if (sprite >= ${FLOW_TOP_MATERIAL_OFFSET}) {
         sprite -= ${FLOW_TOP_MATERIAL_OFFSET};
@@ -115,15 +120,12 @@ void main() {
     vec4 sampled = texture(u_atlas, texel / u_atlasSize);
     if (u_water) {
       if (sampled.a < 0.004) discard;
-      color = vec4(sampled.rgb * vec3(0.247, 0.463, 0.894) * v_shade, sampled.a);
+      vec3 tint = liquid ? vec3(0.247, 0.463, 0.894) : v_color;
+      color = vec4(sampled.rgb * tint * v_shade, sampled.a);
       return;
     }
-    if (sampled.a < 0.5) {
-      if (v_material == 1.0) discard;
-      color = vec4(v_color * v_shade, 1.0);
-      return;
-    }
-    color = vec4(sampled.rgb * v_shade, 1.0);
+    if (v_material == 1.0 && sampled.a < 0.5) discard;
+    color = vec4(sampled.rgb * v_color * v_shade, 1.0);
     return;
   }
   color = vec4(v_color * v_shade, 1.0);
@@ -208,9 +210,14 @@ export class TerrainRenderer {
   private liquidTimer: number | null = null;
   private frame: number | null = null;
   private disposed = false;
+  private residentBytes = 0;
+  private warnedResident = false;
+  /** Sections rejected at the resident cap, with the bytes they still need. */
+  private readonly deferred = new Map<string, { position: SectionPosition; bytes: number }>();
+  private meshedWith: Atlas | null = null;
 
   constructor(private readonly canvas: HTMLCanvasElement, options: RendererOptions) {
-    this.terrain = new Terrain(options.airStateIds, undefined, missing => console.warn(describeMissingTexture(missing)));
+    this.terrain = new Terrain(options.airStateIds, missing => console.warn(describeMissingTexture(missing)));
     this.onStatus = options.onStatus;
     this.onTextureStatus = options.onTextureStatus;
     this.onBreakingDrawn = options.onBreakingDrawn;
@@ -277,7 +284,11 @@ export class TerrainRenderer {
   }
 
   private setTextured(value: boolean): void {
-    this.terrain.setTextures(value ? this.atlas : null);
+    const source = value ? this.atlas : null;
+    // Meshes carry the previous atlas's tile indices and texturing mode, so none may be drawn again.
+    if (source !== this.meshedWith) this.releaseMeshes();
+    this.meshedWith = source;
+    this.terrain.setTextures(source);
     if (this.textured !== value) {
       this.textured = value;
       this.onTextureStatus?.(value);
@@ -385,6 +396,8 @@ export class TerrainRenderer {
     this.entities?.attach(gl);
     gl.enable(gl.CULL_FACE);
     gl.enable(gl.DEPTH_TEST);
+    // Coplanar overlays, such as grass block sides, are drawn after their base at equal depth.
+    gl.depthFunc(gl.LEQUAL);
     gl.clearColor(0.105, 0.143, 0.207, 1);
     this.terrain.markAllDirty();
     this.requestDraw();
@@ -408,6 +421,7 @@ export class TerrainRenderer {
     this.releaseTexture();
     this.entities?.release();
     this.terrain.setTextures(null);
+    this.meshedWith = null;
     if (this.textured) {
       this.textured = false;
       this.onTextureStatus?.(false);
@@ -420,15 +434,27 @@ export class TerrainRenderer {
   }
 
   private releaseBuffers(): void {
+    this.releaseMeshes();
+    if (this.pathBuffer && this.gl && !this.gl.isContextLost()) this.gl.deleteBuffer(this.pathBuffer);
+    this.pathBuffer = null;
+    this.releaseBreakBuffer();
+  }
+
+  private releaseMeshes(): void {
     if (this.gl && !this.gl.isContextLost()) {
       for (const mesh of this.meshes.values()) this.gl.deleteBuffer(mesh.buffer);
       for (const mesh of this.waterMeshes.values()) this.gl.deleteBuffer(mesh.buffer);
-      if (this.pathBuffer) this.gl.deleteBuffer(this.pathBuffer);
     }
     this.meshes.clear();
     this.waterMeshes.clear();
-    this.pathBuffer = null;
-    this.releaseBreakBuffer();
+    this.residentBytes = 0;
+    this.deferred.clear();
+    this.warnedResident = false;
+  }
+
+  private deferredFits(): boolean {
+    for (const { bytes } of this.deferred.values()) if (this.residentBytes + bytes <= MAX_RESIDENT_BYTES) return true;
+    return false;
   }
 
   private releaseBreakBuffer(): void {
@@ -463,7 +489,6 @@ export class TerrainRenderer {
     gl.vertexAttribPointer(1, 3, gl.FLOAT, false, breakVertexStride, 3 * Float32Array.BYTES_PER_ELEMENT);
     gl.vertexAttribPointer(2, 2, gl.FLOAT, false, breakVertexStride, 6 * Float32Array.BYTES_PER_ELEMENT);
     gl.vertexAttribPointer(3, 2, gl.FLOAT, false, breakVertexStride, 8 * Float32Array.BYTES_PER_ELEMENT);
-    gl.depthFunc(gl.LEQUAL);
     gl.enable(gl.POLYGON_OFFSET_FILL);
     gl.polygonOffset(-1, -1);
     gl.enable(gl.BLEND);
@@ -473,7 +498,6 @@ export class TerrainRenderer {
     gl.depthMask(true);
     gl.disable(gl.BLEND);
     gl.disable(gl.POLYGON_OFFSET_FILL);
-    gl.depthFunc(gl.LESS);
     gl.uniform1i(pipeline.overlay, 0);
     return true;
   }
@@ -539,8 +563,8 @@ export class TerrainRenderer {
     }
   }
 
-  // Sections are sorted far to near; quads inside one section are unsorted. Water faces against
-  // water are culled by the mesher, so local overlaps are limited to a single surface layer.
+  // Sections are sorted far to near; quads inside one section are unsorted, so overlapping
+  // translucent faces in one section (stained glass behind water) can blend in the wrong order.
   private drawWater(gl: WebGL2RenderingContext, pipeline: Pipeline, eye: Vec3): void {
     const distance = ({ position }: Mesh): number =>
       position.reduce((sum, value, axis) => sum + (value * SECTION_SIZE + SECTION_SIZE / 2 - eye[axis]) ** 2, 0);
@@ -602,20 +626,46 @@ export class TerrainRenderer {
       for (const [key, mesh] of meshes) {
         if (this.terrain.hasSection(key)) continue;
         gl.deleteBuffer(mesh.buffer);
+        this.residentBytes -= mesh.count * VERTEX_STRIDE;
         meshes.delete(key);
       }
     }
+    let free = MAX_RESIDENT_BYTES - this.residentBytes;
+    for (const [key, { position, bytes }] of this.deferred) {
+      if (!this.terrain.hasSection(key)) {
+        this.deferred.delete(key);
+      } else if (bytes <= free) {
+        this.terrain.markDirty(position);
+        this.deferred.delete(key);
+        free -= bytes;
+      }
+    }
 
-    for (const position of this.terrain.takeDirty()) {
+    const started = performance.now();
+    let uploaded = 0;
+    const queue = this.terrain.takeDirty(Infinity, pose?.eye);
+    let next = 0;
+    while (next < queue.length && uploaded < MESH_FRAME_BYTES && performance.now() - started < MESH_FRAME_MS) {
+      const position = queue[next++];
       const key = sectionKey(position);
+      this.deferred.delete(key);
       for (const [meshes, waterOnly] of [[this.meshes, false], [this.waterMeshes, true]] as const) {
         const previous = meshes.get(key);
         if (previous) {
           gl.deleteBuffer(previous.buffer);
+          this.residentBytes -= previous.count * VERTEX_STRIDE;
           meshes.delete(key);
         }
         const vertices = this.terrain.mesh(position, waterOnly);
         if (!vertices) continue;
+        if (this.residentBytes + vertices.length > MAX_RESIDENT_BYTES) {
+          if (!this.warnedResident) console.warn(`Terrain exceeds ${MAX_RESIDENT_BYTES >> 20} MiB of vertices; some sections are not drawn`);
+          this.warnedResident = true;
+          this.deferred.set(key, { position, bytes: (this.deferred.get(key)?.bytes ?? 0) + vertices.length });
+          continue;
+        }
+        uploaded += vertices.length;
+        this.residentBytes += vertices.length;
         const buffer = gl.createBuffer();
         if (!buffer) {
           this.stopDrawing();
@@ -628,12 +678,15 @@ export class TerrainRenderer {
         if (this.atlas?.animations) {
           for (let i = 13; i < vertices.length; i += VERTEX_STRIDE * 3) {
             const material = vertices[i];
-            if (material >= FIRST_LIQUID_MATERIAL) liquids |= 1 << ((material - FIRST_LIQUID_MATERIAL) % LIQUID_SPRITES.length);
+            if (material >= FIRST_LIQUID_MATERIAL && material < TRANSLUCENT_MATERIAL) liquids |= 1 << ((material - FIRST_LIQUID_MATERIAL) % LIQUID_SPRITES.length);
           }
         }
         meshes.set(key, { position, buffer, count: vertices.length / VERTEX_STRIDE, liquids });
       }
     }
+    while (next < queue.length) this.terrain.markDirty(queue[next++]);
+    if (this.deferred.size === 0) this.warnedResident = false;
+    if (this.terrain.hasDirty() || this.deferredFits()) this.requestDraw();
 
     const scale = Math.min(window.devicePixelRatio, 2);
     const width = Math.max(1, Math.round(this.canvas.clientWidth * scale));

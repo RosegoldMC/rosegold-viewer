@@ -1,27 +1,137 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { load } from "../scripts/load-for-test.mjs";
+import { FACE_CORNERS, cubeQuads, manifest as baseManifest, quadTuple } from "./block-fixture.mjs";
 
-const { loadAtlas, lookupInvisible, lookupModels, lookupNames, lookupTiles, lookupVariants, parseManifest } = load("atlas");
+const { loadAtlas, lookupBlocks, lookupNames, parseManifest, MAX_QUADS, MAX_FACES, MAX_REFERENCES } = load("atlas");
 
-const manifest = { protocol: 777, tileSize: 16, columns: 2, rows: 1, blocks: [{ min: 5, max: 6, faces: [0, 1, -1, -1, 0, 1] }] };
+const registry = { max: 9, blocks: [[0, "air"], [1, "stone"], [5, "red_stained_glass_pane"], [8, "water"]] };
+const manifest = baseManifest({
+  registry,
+  quads: [...cubeQuads(), quadTuple([0, 4, 16, 0, 0, 16, 16, 0, 16, 16, 4, 16], { uv: [0, 12, 0, 16, 16, 16, 16, 12], tinted: 1, shade: 6 })],
+  geometries: [[0, 1, 2, 3, 4, 5], [6], []],
+  palettes: [[0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0], [1, 2]],
+  bindings: [[0, 0, -1, 63, 0], [1, 1, 0x91bd59, 0, 48], [2, 0, -1, 0, 0]],
+  states: [-1, 0, 0, -1, 2, 1, 1, -1, -1, -1],
+  liquids: { water: [8, 9, 0, 1] },
+});
 
-test("parses and looks up state ranges, rejecting malformed manifests", () => {
-  const tiles = lookupTiles(parseManifest(manifest));
-  const { protocol: older, ...olderRest } = parseManifest({ ...manifest, protocol: 775 });
-  const { protocol: current, ...currentRest } = parseManifest(manifest);
-  assert.deepEqual([older, current], [775, 777]);
-  assert.deepEqual(olderRest, currentRest);
-  assert.deepEqual(tiles(6), [0, 1, -1, -1, 0, 1]);
-  assert.equal(tiles(7), undefined);
-  const wide = parseManifest({ ...manifest, columns: 38, rows: 32,
-    blocks: [{ min: 5, max: 5, faces: Array(6).fill(1215) }] });
-  assert.deepEqual(lookupTiles(wide)(5), Array(6).fill(1215));
-  for (const bad of [{ ...manifest, protocol: 776 }, { ...manifest, columns: 39 }, { ...manifest, rows: 33 },
-    { ...manifest, blocks: [{ min: 1, max: 1, faces: [2, 0, 0, 0, 0, 0] }] },
-    { ...manifest, blocks: [{ min: 1, max: 4, faces: Array(6).fill(0) }, { min: 4, max: 5, faces: Array(6).fill(0) }] }]) {
-    assert.throws(() => parseManifest(bad));
+test("rejects packs without the current schema with a rebuild hint", () => {
+  for (const schema of [undefined, 1, 3, "2"]) {
+    assert.throws(() => parseManifest({ ...manifest, schema }), /rebuild the pack/);
   }
+  assert.throws(() => parseManifest({ ...manifest, protocol: 776 }), /Unsupported/);
+  assert.throws(() => parseManifest({ ...manifest, columns: 65 }), /bounds/);
+  assert.throws(() => parseManifest({ ...manifest, rows: 65 }), /bounds/);
+  assert.equal(parseManifest({ ...manifest, columns: 64, rows: 64 }).columns, 64);
+});
+
+test("resolves dense states to shared bindings with tiles, layers, tint, culling masks and shading", () => {
+  const parsed = parseManifest(manifest);
+  const { blockFor, liquidFor, blockIndexFor } = lookupBlocks(parsed);
+  const stone = blockFor(1);
+  assert.equal(stone, blockFor(2), "bindings are shared, not copied per state");
+  assert.equal(stone.quads.length, 6);
+  assert.deepEqual(stone.tiles, [0, 1, 0, 1, 0, 1]);
+  assert.deepEqual(stone.layers, [0, 0, 0, 0, 0, 0]);
+  assert.equal(stone.opaque, 63);
+  assert.equal(stone.tint, undefined);
+  assert.deepEqual(stone.quads[0].corners, FACE_CORNERS[0].map(v => v / 16));
+  assert.deepEqual(stone.quads.map(quad => quad.cull), [0, 1, 2, 3, 4, 5]);
+  assert.deepEqual(stone.quads.map(quad => quad.brightness), [0.6, 0.6, 1, 0.5, 0.8, 0.8]);
+  const pane = blockFor(5);
+  assert.deepEqual(pane.tint, [0x91, 0xbd, 0x59]);
+  assert.deepEqual(pane.layers, [2]);
+  assert.equal(pane.selfCull, 48);
+  assert.deepEqual(pane.quads[0].uv, [0, 0.75, 0, 1, 1, 1, 1, 0.75]);
+  assert.equal(pane.quads[0].brightness, 1, "unshaded");
+  assert.equal(pane.quads[0].tinted, true);
+  assert.equal(blockFor(4).quads.length, 0, "intentionally empty");
+  for (const state of [0, 3, 7, 10, 65536, -1, 1.5, NaN]) assert.equal(blockFor(state), undefined);
+  assert.deepEqual(liquidFor(9), { kind: "water", level: 1, still: 0, flow: 1 });
+  assert.equal(blockFor(9), undefined, "liquids are not block models");
+  assert.equal(liquidFor(7), undefined);
+  assert.deepEqual([0, 1, 4, 5, 7, 8, 9, 10, -1].map(blockIndexFor), [0, 1, 1, 2, 2, 3, 3, -1, -1]);
+});
+
+test("ignores occlusion a binding's own quads do not prove", () => {
+  const forged = parseManifest({ ...manifest, bindings: [[0, 0, -1, 63, 0], [1, 1, -1, 63, 0], [2, 0, -1, 63, 0]] });
+  const { blockFor } = lookupBlocks(forged);
+  assert.equal(blockFor(1).opaque, 63);
+  assert.equal(blockFor(5).opaque, 0, "a single partial quad");
+  assert.equal(blockFor(4).opaque, 0, "an empty model");
+  const cutout = parseManifest({ ...manifest, palettes: [[0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0], [1, 2]] });
+  assert.equal(lookupBlocks(cutout).blockFor(1).opaque, 62, "a cutout face does not occlude");
+  const inward = cubeQuads().map(q => [...[9, 6, 3, 0].flatMap(i => q.slice(i, i + 3)), ...q.slice(12)]);
+  const reversed = parseManifest({ ...manifest, quads: [...inward, manifest.quads[6]] });
+  assert.equal(lookupBlocks(reversed).blockFor(1).opaque, 0, "inward-facing quads do not occlude");
+  const degenerate = cubeQuads().map((q, face) => face === 2 ? [...q.slice(0, 9), ...q.slice(6, 9), ...q.slice(12)] : q);
+  const triangle = parseManifest({ ...manifest, quads: [...degenerate, manifest.quads[6]] });
+  assert.equal(lookupBlocks(triangle).blockFor(1).opaque, 63 & ~(1 << 2), "a quad with a repeated corner is one triangle");
+  const bowtie = cubeQuads().map((q, face) => face === 2 ? [...q.slice(0, 6), ...q.slice(9, 12), ...q.slice(6, 9), ...q.slice(12)] : q);
+  const crossed = parseManifest({ ...manifest, quads: [...bowtie, manifest.quads[6]] });
+  assert.equal(lookupBlocks(crossed).blockFor(1).opaque, 63 & ~(1 << 2), "corners out of edge order make a crossed second triangle");
+});
+
+test("bounds occlusion proofs and shares them across bindings", () => {
+  const { coveredFaces, MAX_COVERAGE_WORK } = load("atlas");
+  const parsed = parseManifest(manifest);
+  const stone = lookupBlocks(parsed).blockFor(1);
+  assert.equal(coveredFaces(stone.quads, stone.layers, 63, { left: 5 }), 0, "an exhausted budget proves nothing");
+  assert.equal(coveredFaces(stone.quads, stone.layers, 1 << 2), 1 << 2, "only claimed faces are checked");
+  assert.ok(MAX_COVERAGE_WORK >= 1 << 20);
+  const many = parseManifest({ ...manifest, bindings: Array.from({ length: 4000 }, () => [0, 0, -1, 63, 0]), states: [0] });
+  assert.equal(many.bindings[3999].opaque, 63);
+});
+
+test("charges occlusion proofs per cell, stops a covered face, and shares proofs across tile-only palettes", () => {
+  const { coveredFaces, MAX_COVERAGE_WORK } = load("atlas");
+  const top = parseManifest(manifest).bindings[0].quads[2];
+  const budget = { left: 1000 };
+  assert.equal(coveredFaces(Array(128).fill(top), [0, 0, 0], 1 << 2, budget), 1 << 2);
+  assert.equal(budget.left, 1000 - 257, "one quad check and 256 cells, then the face stops");
+  assert.equal(coveredFaces([top], [0, 0, 0], 1 << 2, { left: 200 }), 0, "cell work counts against the budget");
+
+  const partialTop = quadTuple([0, 16, 0, 0, 16, 15, 16, 16, 15, 16, 16, 0], { cull: 2 });
+  const quads = [...cubeQuads(), partialTop];
+  const geometry = [...Array(122).fill(6), 0, 1, 2, 3, 4, 5];
+  const palettes = Array.from({ length: 1000 }, (_, i) => Array.from({ length: 6 }, (_, slot) => [(i + slot) % 2, 0]).flat());
+  const bindings = palettes.map((_, i) => [0, i, -1, 63, 0]);
+  const shared = parseManifest({ ...manifest, quads, geometries: [geometry], palettes, bindings, states: [0] });
+  assert.ok(122 * 240 * 1000 > MAX_COVERAGE_WORK, "unshared proofs would exhaust the budget");
+  assert.equal(shared.bindings[999].opaque, 63);
+});
+
+test("rejects out-of-range references, dimensions and cumulative counts before expansion", () => {
+  const quad = manifest.quads[0];
+  const invalid = [
+    { states: [5] },
+    { states: [1.5] },
+    { states: Array(65537).fill(-1) },
+    { bindings: [[3, 0, -1, 0, 0]] },
+    { bindings: [[0, 2, -1, 0, 0]] },
+    { bindings: [[0, 0, -2, 0, 0]] },
+    { bindings: [[0, 0, -1, 64, 0]] },
+    { bindings: [[0, 0, -1, 0]] },
+    { bindings: [[1, 1, -1, 0, 0]], palettes: [[0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0], []] },
+    { geometries: [[7]] },
+    { geometries: [Array(MAX_FACES + 1).fill(0)] },
+    { geometries: Array(Math.ceil(MAX_REFERENCES / MAX_FACES) + 1).fill(Array(MAX_FACES).fill(0)) },
+    { palettes: [[2, 0]] },
+    { palettes: [[0, 3]] },
+    { palettes: [[0]] },
+    { quads: Array(MAX_QUADS + 1).fill(quad) },
+    { quads: [quad.slice(1)] },
+    { quads: [[Infinity, ...quad.slice(1)]] },
+    { quads: [[49, ...quad.slice(1)]] },
+    { quads: [[...quad.slice(0, 12), 17, ...quad.slice(13)]] },
+    { quads: [[...quad.slice(0, 20), 32, ...quad.slice(21)]] },
+    { quads: [[...quad.slice(0, 21), 6, ...quad.slice(22)]] },
+    { quads: [[...quad.slice(0, 23), 7]] },
+    { liquids: { water: [8, 30, 0, 1] } },
+    { liquids: { water: [8, 9, 0, 2] } },
+  ];
+  for (const bad of invalid) assert.throws(() => parseManifest({ ...manifest, ...bad }), /atlas/i, JSON.stringify(bad).slice(0, 80));
 });
 
 function pngHeader(width, height) {
@@ -46,10 +156,22 @@ test("loads atlas and rejects mismatched, oversized, or missing assets", async (
   const atlas = await loadAtlas(deps());
   assert.equal(atlas.columns, 2);
   assert.equal(atlas.protocol, 777);
+  assert.equal(atlas.blockFor(1).quads.length, 6);
+  assert.equal(atlas.nameFor(6), "minecraft:red_stained_glass_pane");
+  assert.equal(atlas.registered(10), false);
   assert.equal((await loadAtlas(deps({ json: { ...manifest, protocol: 775 } }))).protocol, 775);
   await assert.rejects(loadAtlas(deps({ size: [16, 16] })));
-  await assert.rejects(loadAtlas(deps({ png: new Uint8Array(1024 * 1024 + 1) })));
+  await assert.rejects(loadAtlas(deps({ png: new Uint8Array(4 * 1024 * 1024 + 1) })));
   await assert.rejects(loadAtlas(deps({ status: 404 })));
+  await assert.rejects(loadAtlas(deps({ json: { ...manifest, schema: undefined } })), /rebuild/);
+});
+
+test("accepts a sheet above the old 1 MiB and 1280-tile limits", async () => {
+  const png = new Uint8Array(3 * 1024 * 1024);
+  png.set(pngHeader(1024, 1024));
+  const json = { ...manifest, columns: 64, rows: 64, palettes: [[4095, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0], [1, 2]] };
+  const atlas = await loadAtlas(deps({ json, png, size: [1024, 1024] }));
+  assert.equal(atlas.blockFor(1).tiles[0], 4095);
 });
 
 test("break stage tiles are optional and ignored unless ten valid tile ids", () => {
@@ -70,7 +192,7 @@ test("oversized chunked PNG is cancelled mid-stream", async () => {
   const base = deps();
   await assert.rejects(loadAtlas({ ...base, file: async name => name.endsWith(".json") ? base.file(name) : new Response(body) }), /too large/);
   assert.equal(cancelled, true);
-  assert.ok(pulls <= 4);
+  assert.ok(pulls <= 10);
 });
 
 test("forged or non-PNG headers reject before decode", async () => {
@@ -87,16 +209,14 @@ test("item icons: strict names and in-range tiles, otherwise ignored without los
   const parsed = parseManifest({ ...manifest, itemIcons: icons });
   assert.equal(parsed.itemIcons.get("stick"), 1);
   assert.equal(parseManifest(manifest).itemIcons, undefined);
-  assert.equal(lookupTiles(parsed)(5)[1], 1);
-  const many = Object.fromEntries(Array.from({ length: 1025 }, (_, i) => [`i${i}`, 0]));
+  const many = Object.fromEntries(Array.from({ length: 2049 }, (_, i) => [`i${i}`, 0]));
   for (const bad of [{ Stick: 0 }, { "a-b": 0 }, { "": 0 }, { ["a".repeat(65)]: 0 }, { stick: 2 }, { stick: -1 }, { stick: 0.5 }, { stick: "0" }, [0], "x", many]) {
     const result = parseManifest({ ...manifest, itemIcons: bad });
     assert.equal(result.itemIcons, undefined);
-    assert.equal(result.ranges.length, 1);
+    assert.equal(result.bindings.length, 3);
   }
-  const max = Object.fromEntries(Array.from({ length: 1024 }, (_, i) => [`i${i}`, 1]));
-  assert.equal(parseManifest({ ...manifest, itemIcons: max }).itemIcons.size, 1024);
-  assert.equal(parseManifest({ ...manifest, columns: 32, rows: 32 }).columns, 32);
+  const max = Object.fromEntries(Array.from({ length: 2048 }, (_, i) => [`i${i}`, 1]));
+  assert.equal(parseManifest({ ...manifest, itemIcons: max }).itemIcons.size, 2048);
 });
 
 test("loaded atlas exposes item icons", async () => {
@@ -104,108 +224,13 @@ test("loaded atlas exposes item icons", async () => {
   assert.equal(atlas.itemIcons.get("stick"), 1);
 });
 
-test("block models are optional, strictly parsed, and scoped to fully textured ranges", async () => {
-  const block = (min, max, faces, model) => ({ min, max, faces, ...(model === undefined ? {} : { model }) });
-  const full = [0, 0, 0, 0, 0, 0];
-  const parsed = parseManifest({ ...manifest, blocks: [
-    block(1, 2, full, "leaves"), block(3, 3, full, "cross"), block(4, 4, full, "crop"),
-    block(5, 5, [0, 0, -1, 0, 0, 0], "cross"), block(6, 6, full),
-  ] });
-  const model = lookupModels(parsed);
-  assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 65535, 65536, -1, 1.5].map(model),
-    [undefined, "leaves", "leaves", "cross", "crop", undefined, undefined, undefined, undefined, undefined, undefined]);
-  assert.equal(parseManifest(manifest).ranges[0].model, undefined);
-  for (const bad of ["Leaves", "invalid_slab", "", null, 1, {}]) {
-    assert.throws(() => parseManifest({ ...manifest, blocks: [block(1, 1, full, bad)] }), /model/);
-  }
-  const atlas = await loadAtlas(deps({ json: { ...manifest, blocks: [block(7, 8, [0, 1, 0, 1, 0, 1], "crop")] } }));
-  assert.equal(atlas.modelFor(8), "crop");
-  assert.equal(atlas.modelFor(9), undefined);
-  assert.equal((await loadAtlas(deps())).modelFor(5), undefined);
-});
-
-test("orchard variants are model-bounded and default to zero without a textured model", async () => {
-  const faces = [0, 0, 1, 0, 0, 0];
-  const maxima = { leaves: 0, cross: 0, crop: 0, glass: 0, fence: 15, composter: 8, lantern: 1, rail: 9, stairs: 39, water: 15, lava: 15, pane: 15 };
-  const blocks = Object.entries(maxima).map(([model, variant], i) => ({ min: i * 2, max: i * 2 + 1, faces, model, variant }));
-  blocks.push({ min: 30, max: 30, faces, model: "stairs" });
-  blocks.push({ min: 31, max: 31, faces: [0, -1, 1, 0, 0, 0], model: "fence", variant: 15 });
-  const json = { ...manifest, blocks };
-  const parsed = parseManifest(json);
-  const variants = lookupVariants(parsed);
-  const models = lookupModels(parsed);
-  for (const { min, max, model, variant } of blocks.slice(0, -2)) {
-    assert.equal(models(min), model);
-    assert.equal(variants(min), variant);
-    assert.equal(variants(max), variant);
-    for (const bad of [-1, 0.5, "1", null, maxima[model] + 1]) {
-      assert.throws(() => parseManifest({ ...manifest, blocks: [{ min, max, faces, model, variant: bad }] }), /variant/);
-    }
-  }
-  for (const model of ["constructor", "__proto__"]) {
-    assert.throws(() => parseManifest({ ...manifest, blocks: [{ min: 1, max: 1, faces, model }] }), /model/);
-  }
-  assert.throws(() => parseManifest({ ...manifest, blocks: [{ min: 1, max: 1, faces, variant: 1 }] }), /variant/);
-  assert.equal(models(30), "stairs");
-  assert.equal(models(31), undefined);
-  for (const state of [30, 31, 32, 65536, -1, 1.5, NaN, "length"]) assert.equal(variants(state), 0);
-  const atlas = await loadAtlas(deps({ json }));
-  assert.equal(atlas.variantFor(17), 39);
-  assert.equal(atlas.variantFor(31), 0);
-  assert.equal((await loadAtlas(deps())).variantFor(5), 0);
-});
-
-test("registry names and invisible ranges are optional, additive and validated", () => {
-  const registry = { max: 9, blocks: [[0, "air"], [1, "stone"], [4, "dirt"]] };
-  const parsed = parseManifest({ ...manifest, registry, invisible: [[2, 3], [8, 9]] });
-  const name = lookupNames(parsed.registry), invisible = lookupInvisible(parsed.invisible);
-  assert.deepEqual([0, 1, 3, 4, 9, 10].map(name), ["minecraft:air", "minecraft:stone", "minecraft:stone", "minecraft:dirt", "minecraft:dirt", undefined]);
-  assert.deepEqual([1, 2, 3, 4, 8, 9, 10].map(invisible), [false, true, true, false, true, true, false]);
-  assert.equal(parseManifest(manifest).registry, undefined);
+test("registry names are optional and validated", () => {
+  const parsed = parseManifest(manifest);
+  const name = lookupNames(parsed.registry);
+  assert.deepEqual([0, 1, 4, 5, 9, 10].map(name), ["minecraft:air", "minecraft:stone", "minecraft:stone", "minecraft:red_stained_glass_pane", "minecraft:water", undefined]);
+  assert.equal(parseManifest({ ...manifest, registry: undefined }).registry, undefined);
   assert.equal(lookupNames(undefined), undefined);
   assert.equal(parseManifest({ ...manifest, registry: { max: 9, blocks: [[1, "b"], [1, "c"]] } }).registry, undefined);
   assert.equal(parseManifest({ ...manifest, registry: { max: 1, blocks: [[0, "Bad Name"]] } }).registry, undefined);
-  assert.equal(parseManifest({ ...manifest, invisible: [[3, 4], [4, 5]] }).invisible, undefined);
-});
-
-const quad = [[1, 0.75, 1, 1, 0.25, 1, 1, 0.25, 0, 1, 0.75, 0], [0, 0, 0, 1, 1, 1, 1, 0], 1, 0];
-const meshPack = { ...manifest, models: { quads: [quad], variants: [[true, [0]], [false, []]] }, blocks: [
-  { min: 7, max: 7, model: "mesh", variant: 0, faces: [-1, 1, -1, -1, -1, -1] },
-  { min: 8, max: 8, model: "mesh", variant: 1, faces: Array(6).fill(-1) },
-] };
-
-test("loads local scene models alongside textures and preserves old pack terrain", async () => {
-  const atlas = await loadAtlas(deps({ json: { ...meshPack, blocks: [...meshPack.blocks, ...manifest.blocks,
-    { min: 9, max: 9, model: "wall", variant: 100, faces: Array(6).fill(0) },
-  ] } }));
-  assert.deepEqual(atlas.meshes, [
-    { cutout: true, quads: [{ corners: quad[0], uv: quad[1], face: 1, boundary: 0 }] },
-    { cutout: false, quads: [] },
-  ]);
-  assert.equal(atlas.modelFor(7), "mesh");
-  assert.equal(atlas.variantFor(8), 1);
-  assert.equal(atlas.tilesFor(9), undefined);
-  assert.equal(atlas.modelFor(9), undefined);
-  assert.deepEqual(atlas.tilesFor(5), manifest.blocks[0].faces);
-});
-
-test("rejects oversized or malformed local meshes and broken face bindings", () => {
-  const invalid = [
-    { ...meshPack, models: undefined },
-    { ...meshPack, blocks: [{ ...meshPack.blocks[0], variant: undefined }] },
-    { ...meshPack, blocks: [{ ...meshPack.blocks[0], faces: Array(6).fill(-1) }] },
-    ...[
-      { quads: Array(1025).fill(quad) },
-      { quads: [[quad[0].slice(1), ...quad.slice(1)]] },
-      { quads: [[[Infinity, ...quad[0].slice(1)], ...quad.slice(1)]] },
-      { quads: [[quad[0], [NaN, ...quad[1].slice(1)], 1, 0]] },
-      { quads: [[quad[0], quad[1], 6, 0]] },
-      { quads: [[quad[0], quad[1], 1, 1]] },
-      { variants: Array(257).fill([true, [0]]) },
-      { variants: [[true, Array(49).fill(0)]] },
-      { variants: [[true, [1]]] },
-      { variants: [["true", [0]]] },
-    ].map(bad => ({ ...meshPack, models: { ...meshPack.models, ...bad } })),
-  ];
-  for (const input of invalid) assert.throws(() => parseManifest(input), /atlas (mesh|quad)/);
+  assert.equal(lookupBlocks(parseManifest({ ...manifest, registry: undefined })).blockIndexFor(1), -1);
 });

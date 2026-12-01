@@ -14,16 +14,16 @@ From this shard's own checkout, use `tools/build-pack.cr` instead.
 
 To layer a resource pack over the vanilla art, add `--resource-pack /path/to/pack.zip`. The ZIP should contain `assets/minecraft/` at its root. Some older packs work; if `pack.mcmeta` declares a different resource format, expect a warning and check the result. Pack overlays and filters aren't supported. Missing or incompatible sprites can fall back to vanilla. Unsafe archive paths, oversized members, and malformed pack metadata stop the build.
 
-Point the viewer's `pack_directory` at the output directory. It contains `atlas.json`, `atlas.png`, `entities.json`, `entities.png`, and `gui/*.png`. Choose a new directory whose parent exists and is on a local filesystem that supports hard links. Keep it out of git, just like the input JAR and ZIP. Regenerate older packs to restore the scene shapes; unrelated textures still work.
+Point the viewer's `pack_directory` at the output directory. It contains `atlas.json`, `atlas.png`, `entities.json`, `entities.png`, and `gui/*.png`. Choose a new directory whose parent exists and is on a local filesystem that supports hard links. Keep it out of git, just like the input JAR and ZIP. Packs built before the baked block format are rejected by the viewer with a rebuild message; run the builder again.
 
 ## What gets built
 
-- Terrain: common shapes, crops, water and lava, and breaking overlays. Static opaque full cubes can resolve vanilla or pack blockstates and model inheritance. The cube resolver checks orientations and accepts weighted variants only when they yield the same pixels for a state. The builder also reads local model geometry and face textures for the supported slabs, wall, lily pad, campfire, hopper, and trapdoor. It uses the first weighted alternative for those shapes. If an overlay model is incomplete or exceeds the atlas budget, that state keeps its client JAR model and textures. Single chests use an approximation textured from the local chest sprite.
-- Items: representative flat sprites from supported item models, plus block thumbnails and cube faces when available. Unhandled model features, item conditions, and item tints can differ from the game. The 1,216-tile atlas gives terrain priority, so some supported item icons won't fit. The builder prints coverage and omission counts.
+- Terrain: every block state, baked from its blockstate (variants or multipart, first weighted alternative) and model files: element rotation, UVs, face rotation, UV lock, cullfaces, tint and shade. Each face keeps its own opaque, cutout or translucent layer. Tints use a fixed plains biome, plus redstone power and stem age. Water and lava, breaking overlays and single chests (an approximation from the chest sprite) are handled separately. If an overlay model or its textures don't resolve, that state keeps its client JAR model. Block entities without model geometry (banners, shulker boxes, skulls, double chests, and signs and beds on 26.1) still draw as flat colored cubes. The builder prints how many states it baked and why the rest fell back.
+- Items: flat sprites from item models, and inventory views rendered from block models (a fence's inventory model, for example). Item conditions and composite models use their fallback or first model. The atlas holds up to 64x64 tiles; the builder prints coverage and omission counts.
 - Entities: temperate cow, pig and chicken, sheep and its wool layers, plains villager without profession layers, and the default wide and slim player skins. These use the original UV layout and image sizes. Custom player skins aren't read from a resource pack.
 - GUI: HUD icons and backgrounds for the supported inventories. Container textures are cropped to the menu size and stitched for different chest sizes.
 
-This doesn't implement the full Minecraft resource-pack renderer. Unsupported blocks use the viewer's fallback; most multipart models, modded namespaces, and arbitrary entity models aren't converted. Most non-liquid animations use their first frame or aren't included. Input archives are bounded and never extracted. Images are checked before decoding and re-encoded without input metadata.
+This doesn't implement the full Minecraft resource-pack renderer. There's no biome blending, ambient occlusion, block light or waterlogged water, and modded namespaces and arbitrary entity models aren't converted. Animated block textures use their first frame. Translucent faces are sorted by section only, so overlapping glass inside one section can blend in the wrong order. The breaking crack only draws on whole opaque cubes. Input archives are bounded and never extracted. Images are checked before decoding and re-encoded without input metadata.
 
 ## Tests
 
@@ -40,9 +40,9 @@ The tests generate their own images and ZIPs. They don't need a Minecraft instal
 `pack-index.cr` regenerates `src/rosegold_viewer/pack_index.cr`, the CDN hashes the viewer pins, from the `manifest.json` of [rosegold-viewer-packs](https://github.com/RosegoldMC/rosegold-viewer-packs):
 
 ```sh
-crystal run tools/pack-index.cr -- /path/to/rosegold-viewer-packs/manifest.json v1
-crystal run tools/pack-index.cr -- /path/to/rosegold-viewer-packs/manifest.json v1 --check
+crystal run tools/pack-index.cr -- /path/to/rosegold-viewer-packs/manifest.json v3
+crystal run tools/pack-index.cr -- /path/to/rosegold-viewer-packs/manifest.json v3 --check
 ROSEGOLD_VIEWER_PACKS_MANIFEST=/path/to/rosegold-viewer-packs/manifest.json crystal spec spec/pack_index_spec.cr
 ```
 
-Use the manifest from the tag you're pinning. The numeric version in the manifest must match the tag (`1` for `v1`). The first command writes the index, `--check` fails if the pinned tag or hashes differ, and the spec compares the pinned hashes with the manifest.
+Use the manifest from the tag you're pinning. The numeric version in the manifest must match the tag (`3` for `v3`). The first command writes the index, `--check` fails if the pinned tag or hashes differ, and the spec compares the pinned hashes with the manifest.

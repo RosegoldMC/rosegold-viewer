@@ -4,11 +4,20 @@ import { load } from "../scripts/load-for-test.mjs";
 
 const { TerrainRenderer } = load("renderer");
 const { texturePackStatus } = load("texture-pack");
+import { cube } from "./block-fixture.mjs";
+
+const stages = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+function fakeAtlas({ columns = 5, rows = 2, breakStages = stages, bindings = { 1: cube(0) }, liquids = {}, ...rest } = {}) {
+  return { image: {}, columns, rows, breakStages, blockFor: state => liquids[state] ? undefined : bindings[state] ?? cube(0),
+    liquidFor: state => liquids[state], blockIndexFor: () => -1, ...rest };
+}
 
 function fakeCanvas(t) {
   const frames = new Map(), uploads = [], draws = [], deleted = [], enabled = new Set();
   const uniforms = [], offsets = [], blends = [], pointers = [], attribs = new Set(), scales = [], sources = [];
   const liquidFrames = [], timers = new Map();
+  // Meshing is metered by wall time; a fixed clock keeps each frame's work deterministic.
+  const clock = { time: 0, step: 0 };
   let nextTimer = 0;
   let nextFrame = 0, depthWrite = true, lost = false, bound, depthFunc = "LESS";
   const gl = {
@@ -45,6 +54,7 @@ function fakeCanvas(t) {
     ResizeObserver: class { observe() {} disconnect() {} },
     requestAnimationFrame: callback => { frames.set(++nextFrame, callback); return nextFrame; },
     cancelAnimationFrame: id => frames.delete(id),
+    performance: { now: () => (clock.time += clock.step) },
   };
   for (const [name, value] of Object.entries(globals)) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -53,7 +63,7 @@ function fakeCanvas(t) {
   }
   const canvas = Object.assign(new EventTarget(), { clientWidth: 320, clientHeight: 240, getContext: () => gl });
   return {
-    canvas, gl, uploads, deleted, offsets, blends, enabledAttribs: () => attribs, enabledCaps: () => enabled, get depthWrite() { return depthWrite; }, scales, sources, get depthFunc() { return depthFunc; }, frames, uniforms, pointers, liquidFrames, timers,
+    canvas, gl, uploads, deleted, offsets, blends, enabledAttribs: () => attribs, enabledCaps: () => enabled, get depthWrite() { return depthWrite; }, scales, sources, get depthFunc() { return depthFunc; }, frames, uniforms, pointers, liquidFrames, timers, clock,
     setLost(value) {
       lost = value;
       canvas.dispatchEvent(new Event(value ? "webglcontextlost" : "webglcontextrestored", { cancelable: true }));
@@ -151,7 +161,7 @@ test("textured mode is reported only after upload; overlays stay untextured; con
   const renderer = new TerrainRenderer(scene.canvas, { airStateIds: [0], onTextureStatus: v => flags.push(v) });
   const states = new Uint16Array(4096);
   states[0] = 1;
-  const atlas = { image: {}, columns: 2, rows: 1, tilesFor: state => state === 1 ? [0, 1, -1, -1, 0, 1] : undefined };
+  const atlas = fakeAtlas({ columns: 2, rows: 1, breakStages: undefined, bindings: { 1: cube([0, 1, 0, 0, 0, 1]) } });
   renderer.setPose([2, 2, 2], [0, 0, 1], 0);
   renderer.replaceSection([0, 0, 0], states);
   renderer.setPaths([{ name: "p", color: 0xffffff, points: [[1, 1, 1], [2, 2, 2]] }]);
@@ -187,8 +197,7 @@ test("draws texture-pack crack overlay only for a present solid block with a val
   const renderer = new TerrainRenderer(scene.canvas, { airStateIds: [0] });
   const states = new Uint16Array(4096);
   states[0] = 1;
-  const stages = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
-  const atlas = { image: {}, columns: 5, rows: 2, breakStages: stages, tilesFor: () => [0, 0, 0, 0, 0, 0] };
+  const atlas = fakeAtlas();
   const x = 100_000_000.5;
   renderer.setPose([2, 2, 2], [0, 0, 1], 0);
   renderer.replaceSection([0, 0, 0], states);
@@ -202,7 +211,7 @@ test("draws texture-pack crack overlay only for a present solid block with a val
   assert.deepEqual(draws[1].slice(0, 5), ["TRIANGLES", 0, 36, true, false]);
   assert.equal(draws[1][8], "LEQUAL");
   assert.equal(draws[1][9], true);
-  assert.equal(scene.depthFunc, "LESS", "depth func restored");
+  assert.equal(scene.depthFunc, "LEQUAL", "terrain keeps LEQUAL so coplanar overlays draw");
   const upload = scene.uploads.at(-1).data;
   assert.equal(upload.length, 360);
   assert.deepEqual([...upload.subarray(0, 3)], [-1, -2, -2]);
@@ -243,7 +252,7 @@ test("reports whether the pack crack overlay is actually drawn", t => {
   const renderer = new TerrainRenderer(scene.canvas, { airStateIds: [0], onBreakingDrawn: v => seen.push(v) });
   const states = new Uint16Array(4096);
   states[0] = 1;
-  const atlas = { image: {}, columns: 5, rows: 2, breakStages: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], tilesFor: () => [0, 0, 0, 0, 0, 0] };
+  const atlas = fakeAtlas();
   renderer.setBreaking({ position: [0, 0, 0], stage: 1 });
   renderer.setAtlas(atlas);
   assert.deepEqual(seen, [], "nothing reported before a draw");
@@ -278,7 +287,7 @@ test("crack overlay omits faces shared with solid neighbors and reports false wh
   const states = new Uint16Array(4096);
   states[index(1, 1, 1)] = 1;
   states[index(2, 1, 1)] = 1;
-  const atlas = { image: {}, columns: 5, rows: 2, breakStages: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], tilesFor: () => [0, 0, 0, 0, 0, 0] };
+  const atlas = fakeAtlas();
   renderer.setPose([1.5, 1.5, 1.5], [1, 0, 0], 0);
   renderer.replaceSection([0, 0, 0], states);
   renderer.setAtlas(atlas);
@@ -302,12 +311,12 @@ test("terrain positions divide by the packed scale; breaking overlay and paths s
   states[0] = 1;
   renderer.setPose([2, 2, 2], [0, 0, 1], 0);
   renderer.replaceSection([0, 0, 0], states);
-  renderer.setAtlas({ image: {}, columns: 5, rows: 2, breakStages: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], tilesFor: () => [0, 0, 0, 0, 0, 0] });
+  renderer.setAtlas(fakeAtlas());
   renderer.setBreaking({ position: [0, 0, 0], stage: 1 });
   renderer.setPaths([{ name: "p", color: 0xffffff, points: [[1, 1, 1], [2, 2, 2]] }]);
   const draws = scene.draw();
   assert.deepEqual(draws.map(d => [d[0], d[7], d[10]]), [
-    ["TRIANGLES", false, 32], ["TRIANGLES", true, 1], ["LINE_STRIP", false, 1], ["POINTS", false, 1],
+    ["TRIANGLES", false, 1024], ["TRIANGLES", true, 1], ["LINE_STRIP", false, 1], ["POINTS", false, 1],
   ]);
   const [vertex] = scene.sources;
   assert.match(vertex, /uniform float u_positionScale;/);
@@ -315,18 +324,19 @@ test("terrain positions divide by the packed scale; breaking overlay and paths s
   renderer.dispose();
 });
 
-test("cutout terrain discards transparent texels, legacy tiles fall back to solid color; overlay branch stays", t => {
+test("cutout terrain discards transparent texels, textures multiply the vertex tint; overlay branch stays", t => {
   const scene = fakeCanvas(t);
   const renderer = new TerrainRenderer(scene.canvas, { airStateIds: [0] });
   const fragment = scene.sources[1];
   const terrainBranch = fragment.slice(fragment.indexOf("if (u_textured && v_tile.x < 254.5)"));
-  assert.match(terrainBranch, /if \(sampled\.a < 0\.5\) \{\s+if \(v_material == 1\.0\) discard;\s+color = vec4\(v_color \* v_shade, 1\.0\);\s+return;\s+\}\s+color = vec4\(sampled\.rgb \* v_shade, 1\.0\);\s+return;\s+\}\s+color = vec4\(v_color \* v_shade, 1\.0\);/);
-  assert.match(terrainBranch, /if \(u_water\) \{\s+if \(sampled\.a < 0\.004\) discard;\s+color = vec4\(sampled\.rgb \* vec3\(0\.247, 0\.463, 0\.894\) \* v_shade, sampled\.a\);/);
+  assert.match(terrainBranch, /if \(v_material == 1\.0 && sampled\.a < 0\.5\) discard;\s+color = vec4\(sampled\.rgb \* v_color \* v_shade, 1\.0\);\s+return;\s+\}\s+color = vec4\(v_color \* v_shade, 1\.0\);/);
+  assert.match(terrainBranch, /if \(u_water\) \{\s+if \(sampled\.a < 0\.004\) discard;\s+vec3 tint = liquid \? vec3\(0\.247, 0\.463, 0\.894\) : v_color;\s+color = vec4\(sampled\.rgb \* tint \* v_shade, sampled\.a\);/);
+  assert.match(terrainBranch, /bool liquid = v_material >= 2\.0 && v_material < 10\.0;/);
   assert.match(fragment, /if \(!u_textured \|\| v_tile\.x > 254\.5\) discard;[\s\S]*if \(stage\.a < 0\.004\) discard;/);
   renderer.dispose();
 });
 
-test("crack overlay needs an opaque target and ignores non-opaque neighbors", t => {
+test("crack overlay needs a whole opaque cube and ignores non-opaque neighbors", t => {
   const scene = fakeCanvas(t);
   const seen = [];
   const renderer = new TerrainRenderer(scene.canvas, { airStateIds: [0], onBreakingDrawn: v => seen.push(v) });
@@ -334,15 +344,17 @@ test("crack overlay needs an opaque target and ignores non-opaque neighbors", t 
   const states = new Uint16Array(4096);
   states[index(1, 1, 1)] = 1;
   states[index(2, 1, 1)] = 2;
-  const models = { 1: undefined, 2: "leaves" };
-  const atlas = { image: {}, columns: 5, rows: 2, breakStages: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], tilesFor: () => [0, 0, 0, 0, 0, 0], modelFor: s => models[s] };
+  const atlas = fakeAtlas({ bindings: { 1: cube(0), 2: cube(0, { layer: 1 }), 3: { ...cube(0), quads: [], opaque: 0 } } });
   renderer.setPose([1.5, 1.5, 1.5], [1, 0, 0], 0);
   renderer.replaceSection([0, 0, 0], states);
   renderer.setAtlas(atlas);
   renderer.setBreaking({ position: [1, 1, 1], stage: 2 });
   assert.equal(scene.draw().find(d => d[7] === true)[2], 36, "leaves neighbor does not hide the face");
   renderer.setBreaking({ position: [2, 1, 1], stage: 2 });
-  assert.equal(scene.draw().filter(d => d[7] === true).length, 0, "leaves target gets no cube overlay");
+  assert.equal(scene.draw().filter(d => d[7] === true).length, 0, "a cutout target gets no cube overlay");
+  states[index(2, 1, 1)] = 3;
+  renderer.replaceSection([0, 0, 0], states);
+  assert.equal(scene.draw().filter(d => d[7] === true).length, 0, "an empty model gets no overlay");
   assert.equal(seen.at(-1), false);
   renderer.dispose();
 });
@@ -354,7 +366,7 @@ test("terrain uses packed 16-byte short vertices with cutout and shade attribute
   states[0] = 1;
   renderer.setPose([2, 2, 2], [0, 0, 1], 0);
   renderer.replaceSection([0, 0, 0], states);
-  renderer.setAtlas({ image: {}, columns: 5, rows: 2, breakStages: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], tilesFor: () => [0, 0, 0, 0, 0, 0] });
+  renderer.setAtlas(fakeAtlas());
   renderer.setBreaking({ position: [0, 0, 0], stage: 1 });
   renderer.setPaths([{ name: "p", color: 0xffffff, points: [[1, 1, 1], [2, 2, 2]] }]);
   scene.draw();
@@ -376,10 +388,7 @@ test("water is a second blended pass: back to front, depth tested, no depth writ
   const solid = new Uint16Array(4096), wet = new Uint16Array(4096);
   solid[0] = 1;
   wet[0] = 2;
-  const atlas = {
-    image: {}, columns: 5, rows: 2, breakStages: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], tilesFor: () => [0, 0, 0, 0, 0, 0],
-    modelFor: state => state === 2 ? "water" : undefined,
-  };
+  const atlas = fakeAtlas({ liquids: { 2: { kind: "water", level: 0, still: 0, flow: 0 } } });
   renderer.setPose([8, 8, 8], [0, 0, 1], 0);
   renderer.replaceSection([0, 0, 0], solid);
   renderer.replaceSection([0, 0, 3], wet);
@@ -434,9 +443,8 @@ test("animates pack water and lava tiles without reuploading meshes; lava writes
   states[4] = 3;
   renderer.setPose([8, 8, 8], [0, 0, 1], 0);
   renderer.setAtlas({
-    image: {}, columns: 4, rows: 2,
-    modelFor: state => state === 2 ? "water" : state === 3 ? "lava" : undefined,
-    tilesFor: state => state === 2 ? [1, 1, 0, 0, 1, 1] : [3, 3, 2, 2, 3, 3],
+    ...fakeAtlas({ columns: 4, rows: 2, breakStages: undefined,
+      liquids: { 2: { kind: "water", level: 0, still: 0, flow: 1 }, 3: { kind: "lava", level: 0, still: 2, flow: 3 } } }),
     animations: { waterStill: [[0, 2], [4, 1]], waterFlow: [[1, 1], [5, 3]], lavaStill: [[2, 3], [6, 2]], lavaFlow: [[3, 4], [7, 1]] },
   });
   renderer.replaceSection([0, 0, 0], states);
@@ -458,5 +466,85 @@ test("animates pack water and lava tiles without reuploading meshes; lava writes
   renderer.removeSection([0, 0, 0]);
   scene.draw(201);
   assert.equal(scene.timers.size, 0);
+  renderer.dispose();
+});
+
+test("a texture change never draws meshes built for the previous atlas; nearest sections mesh first", t => {
+  const scene = fakeCanvas(t);
+  const renderer = new TerrainRenderer(scene.canvas, { airStateIds: [0] });
+  const states = new Uint16Array(4096);
+  states[0] = 1;
+  renderer.setPose([8, 8, 8], [0, 0, 1], 0);
+  renderer.replaceSection([0, 0, 5], states);
+  renderer.replaceSection([0, 0, 0], states);
+  assert.deepEqual(scene.draw().map(d => [d[0], d[5]]), [["TRIANGLES", 0], ["TRIANGLES", 0]]);
+
+  scene.clock.step = 7;
+  const sections = () => scene.draw().filter(d => d[0] === "TRIANGLES").map(d => [d[5], scene.offsets.splice(0).find(o => o[0] === -8)?.[2]]);
+  renderer.setAtlas(fakeAtlas());
+  scene.offsets.length = 0;
+  assert.deepEqual(sections(), [[1, -8]], "one section per frame, the nearest first, and no untextured leftovers");
+  assert.deepEqual(sections().map(([textured]) => textured), [1, 1]);
+
+  scene.gl.getError = () => 0x0505;
+  renderer.setAtlas(fakeAtlas({ columns: 3 }));
+  assert.deepEqual(sections().map(([textured]) => textured), [0], "a failed upload drops textured meshes");
+  assert.equal(scene.frames.size, 1, "remaining sections keep meshing");
+  assert.deepEqual(sections().map(([textured]) => textured), [0, 0]);
+  renderer.dispose();
+});
+
+test("retries sections deferred at the resident vertex cap once memory frees, warning once per overflow", t => {
+  const scene = fakeCanvas(t);
+  const warnings = [];
+  t.mock.method(console, "warn", message => warnings.push(message));
+  const renderer = new TerrainRenderer(scene.canvas, { airStateIds: [0] });
+  const huge = { length: 300 * 1024 * 1024, slice() { return this; } };
+  renderer.terrain.mesh = (_, waterOnly) => waterOnly ? undefined : huge;
+  const states = new Uint16Array(4096);
+  states[0] = 1;
+  renderer.setPose([8, 8, 8], [0, 0, 1], 0);
+  const drawn = () => {
+    let last = [];
+    while (scene.frames.size) last = scene.draw();
+    return last.length;
+  };
+  for (const z of [0, 1, 2]) renderer.replaceSection([0, 0, z], states);
+  assert.equal(drawn(), 2, "the third section does not fit");
+  assert.equal(warnings.length, 1);
+
+  renderer.removeSection([0, 0, 0]);
+  assert.equal(drawn(), 2, "the deferred section is meshed once space frees");
+  for (const z of [3, 4]) renderer.replaceSection([0, 0, z], states);
+  assert.equal(drawn(), 2);
+  assert.equal(warnings.length, 2, "a new overflow warns again");
+  renderer.dispose();
+});
+
+test("a deferred section is meshed once remeshing in place frees enough room, without another change", t => {
+  const scene = fakeCanvas(t);
+  t.mock.method(console, "warn", () => {});
+  const renderer = new TerrainRenderer(scene.canvas, { airStateIds: [0] });
+  const MiB = 1024 * 1024;
+  const sizes = new Map([["0,0,0", 400 * MiB], ["0,0,5", 300 * MiB], ["0,0,10", 100 * MiB]]);
+  renderer.terrain.mesh = (position, waterOnly) => {
+    if (waterOnly) return undefined;
+    return { length: sizes.get(position.join()), slice() { return this; } };
+  };
+  const drawn = () => {
+    let last = [];
+    while (scene.frames.size) last = scene.draw();
+    return last.map(d => d[2] * 16 / MiB);
+  };
+  const states = new Uint16Array(4096);
+  states[0] = 1;
+  renderer.setPose([8, 8, 8], [0, 0, 1], 0);
+  for (const z of [0, 5, 10]) renderer.replaceSection([0, 0, z], states);
+  assert.deepEqual(drawn(), [400, 300], "the farthest section does not fit");
+
+  sizes.set("0,0,0", 200 * MiB);
+  states[1] = 1;
+  renderer.replaceSection([0, 0, 0], states);
+  assert.deepEqual(drawn().sort((a, b) => a - b), [100, 200, 300]);
   renderer.dispose();
 });

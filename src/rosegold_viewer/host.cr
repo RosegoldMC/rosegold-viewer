@@ -168,7 +168,7 @@ module RosegoldViewer
         Reply.new(body: CSS, content_type: "text/css; charset=utf-8")
       when {"GET", /\A\/local-pack\/(?:atlas|entities)\.(?:png|json)\z|\A\/local-pack\/gui\/[a-z0-9_]+\.png\z/}
         asset = @pack.try &.[request.resource.lchop("/local-pack/")]?
-        asset ? Reply.new(body: asset.bytes, content_type: asset.content_type) : Reply.new(:not_found)
+        asset ? Reply.new(body: asset.bytes, content_type: asset.content_type, asset: true) : Reply.new(:not_found)
       when {"POST", "/session"}
         pair(generation, request)
       when {"POST", "/next"}

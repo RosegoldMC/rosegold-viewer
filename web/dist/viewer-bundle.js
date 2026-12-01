@@ -3765,7 +3765,7 @@ exports.NO_TILE = -1;
 exports.BREAK_STAGES = 10;
 const MODEL_VARIANT_MAX = {
     leaves: 0, cross: 0, crop: 0, glass: 0,
-    fence: 15, composter: 8, lantern: 1, torch: 0, rail: 9, stairs: 39, water: 15, lava: 15,
+    fence: 15, pane: 15, composter: 8, lantern: 1, torch: 0, rail: 9, stairs: 39, water: 15, lava: 15,
     mesh: 255,
 };
 const MODELS = Object.keys(MODEL_VARIANT_MAX);
@@ -4202,7 +4202,7 @@ function faceUv(face, x, y, z) {
         default: return [1 - x, 1 - y];
     }
 }
-const CUTOUT_MODELS = new Set(["leaves", "cross", "crop", "glass", "fence", "lantern", "torch", "rail", "composter"]);
+const CUTOUT_MODELS = new Set(["leaves", "cross", "crop", "glass", "fence", "pane", "lantern", "torch", "rail", "composter"]);
 exports.MAX_MISSING_REPORTS = 256;
 function describeMissingTexture({ state, name, reason, faces }) {
     const detail = reason === "no-atlas-entry" ? "is unresolved in the built atlas" : `has faces ${faces.join(",")} unresolved in the built atlas`;
@@ -6177,6 +6177,24 @@ function fence(connections) {
     }
     return result;
 }
+function pane(connections) {
+    const result = [plane(2, [7, 0, 7], [9, 16, 9], [7, 7, 9, 9]), plane(3, [7, 0, 7], [9, 16, 9], [7, 7, 9, 9])];
+    const post = [7, 0, 7], postEnd = [9, 16, 9];
+    for (let turn = 0; turn < 4; turn++) {
+        const alt = turn >= 2;
+        const turns = turn % 2;
+        const quads = [];
+        if (connections & (1 << turn)) {
+            const [from, to] = alt ? [[7, 0, 9], [9, 16, 16]] : [[7, 0, 0], [9, 16, 7]];
+            quads.push(plane(2, from, to, [7, 0, 9, 7]), plane(3, from, to, [7, 0, 9, 7]), plane(alt ? 4 : 5, from, to, [7, 0, 9, 16], 2), plane(1, from, to, alt ? [7, 0, 0, 16] : [16, 0, 9, 16]), plane(0, from, to, alt ? [0, 0, 7, 16] : [9, 0, 16, 16]));
+            result.push(...quads.map(quad => rotate(quad, turns)));
+        }
+        else {
+            result.push(rotate(plane(5, post, postEnd, [9, 0, 7, 16]), turn));
+        }
+    }
+    return result;
+}
 function composter(level) {
     const fill = level === 0 ? 2 : Math.min(2 * level + 1, 15);
     return [
@@ -6259,6 +6277,7 @@ function stairs(variant) {
 const models = new Map([
     ["crop", [crop()]],
     ["fence", Array.from({ length: 16 }, (_, i) => fence(i))],
+    ["pane", Array.from({ length: 16 }, (_, i) => pane(i))],
     ["composter", Array.from({ length: 9 }, (_, i) => composter(i))],
     ["lantern", [lantern(0), lantern(1)]],
     ["torch", [torch()]],

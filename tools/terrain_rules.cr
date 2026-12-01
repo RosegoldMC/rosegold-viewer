@@ -22,6 +22,7 @@ module PackBuilder::TerrainRules
   ORES               = %w(coal copper iron gold redstone lapis emerald diamond)
   DIRECTIONS         = %w(east west up down south north)
   GLASS              = Set{"glass"} | COLORS.map { |color| "#{color}_stained_glass" }.to_set
+  PANES              = GLASS.map { |glass| {glass + "_pane", glass} }.to_h
   RAILS              = %w(north_south east_west ascending_east ascending_west ascending_north ascending_south south_east south_west north_west north_east)
   STAIR_FACINGS      = %w(north south west east)
   STAIR_SHAPES       = %w(straight inner_left inner_right outer_left outer_right)
@@ -158,14 +159,26 @@ module PackBuilder::TerrainRules
     ->(p : Props) { {faces(texture), variant.call(p)} }
   end
 
+  private def self.connections(p : Props) : Int32
+    %w(north east south west).each_with_index.sum { |direction, bit| p[direction] == "true" ? 1 << bit : 0 }
+  end
+
   def self.shapes(name : String) : Tuple(String?, ShapeRule?)
     return {"glass", shape(name) { nil }} if GLASS.includes?(name)
+    if pane = PANES[name]?
+      edge = name + "_top"
+      pane_rule : ShapeRule = ->(p : Props) { {[pane, pane, edge, edge, pane, pane], connections(p).as(Int32?)} }
+      return {"pane", pane_rule}
+    end
+    if name == "iron_bars"
+      return {"pane", shape(name) { |p| connections(p) }}
+    end
     case name
     when "shroomlight"
       {nil, shape(name) { nil }}
     when "spruce_fence", "oak_fence"
       {"fence", shape("fence/" + name) do |p|
-        %w(north east south west).each_with_index.sum { |direction, bit| p[direction] == "true" ? 1 << bit : 0 }
+        connections(p)
       end}
     when "composter"
       rule : ShapeRule = ->(p : Props) do

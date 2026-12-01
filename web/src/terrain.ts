@@ -74,7 +74,7 @@ export function faceUv(face: number, x: number, y: number, z: number): readonly 
 
 export type TerrainModel = BlockModel;
 
-const CUTOUT_MODELS: ReadonlySet<TerrainModel> = new Set(["leaves", "cross", "crop", "glass", "fence", "lantern", "torch", "rail", "composter"]);
+const CUTOUT_MODELS: ReadonlySet<TerrainModel> = new Set(["leaves", "cross", "crop", "glass", "fence", "pane", "lantern", "torch", "rail", "composter"]);
 
 export interface TileSource {
   readonly columns: number;

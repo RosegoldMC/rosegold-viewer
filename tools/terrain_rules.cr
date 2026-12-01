@@ -170,9 +170,6 @@ module PackBuilder::TerrainRules
       pane_rule : ShapeRule = ->(p : Props) { {[pane, pane, edge, edge, pane, pane], connections(p).as(Int32?)} }
       return {"pane", pane_rule}
     end
-    if name == "iron_bars"
-      return {"pane", shape(name) { |p| connections(p) }}
-    end
     case name
     when "shroomlight"
       {nil, shape(name) { nil }}

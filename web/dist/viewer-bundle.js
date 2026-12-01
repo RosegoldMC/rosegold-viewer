@@ -4173,6 +4173,7 @@ const faces = [
     { step: [0, 0, 1], corners: [0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1] },
     { step: [0, 0, -1], corners: [0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0] },
 ];
+const paneConnectionBits = [2, 8, 0, 0, 4, 1];
 const triangles = [0, 3, 6, 0, 6, 9];
 const quadOrder = [0, 1, 2, 0, 2, 3];
 const cubeOrder = quadOrder;
@@ -4355,13 +4356,25 @@ class Terrain {
     isOpaque(state) {
         return state !== undefined && !this.air.has(state) && this.textures?.modelFor?.(state) === undefined;
     }
-    hides(model, adjacent) {
+    hides(model, adjacent, face, state, variant) {
         if (adjacent === undefined || this.air.has(adjacent))
             return false;
         const adjacentModel = this.textures?.modelFor?.(adjacent);
         if (adjacentModel === undefined)
             return true;
-        return adjacentModel === model && (model === "glass" || model === "water" || model === "lava");
+        if (adjacentModel !== model)
+            return false;
+        if (model !== "pane")
+            return model === "glass" || model === "water" || model === "lava";
+        if (state !== adjacent) {
+            const name = this.textures?.nameFor?.(state);
+            if (name === undefined || name !== this.textures?.nameFor?.(adjacent))
+                return false;
+        }
+        if (face === 2 || face === 3)
+            return true;
+        const adjacentVariant = this.textures?.variantFor?.(adjacent) ?? 0;
+        return Boolean((variant & paneConnectionBits[face]) && (adjacentVariant & paneConnectionBits[face ^ 1]));
     }
     quadsFor(model, variant) {
         if (!Number.isFinite(variant))
@@ -4481,7 +4494,7 @@ class Terrain {
                     const material = Number(mesh?.cutout || (model !== undefined && CUTOUT_MODELS.has(model)));
                     if (model === "water" || model === "lava") {
                         const coveredTop = this.isOpaque(adjacentAt(x, y, z, 2));
-                        const visible = faces.map((_, f) => !this.hides(model, adjacentAt(x, y, z, f)));
+                        const visible = faces.map((_, f) => !this.hides(model, adjacentAt(x, y, z, f), f, state, variant));
                         if (!coveredTop && !visible.some(Boolean))
                             continue;
                         const { heights, flowUv } = (0, liquid_js_1.liquidSurface)(variant, (dx, dy, dz) => {
@@ -4519,7 +4532,8 @@ class Terrain {
                     if (model !== undefined && model !== "leaves" && model !== "glass" && (model !== "mesh" || mesh)) {
                         const color = stateColor(state);
                         for (const quad of mesh?.quads ?? this.quadsFor(model, variant)) {
-                            if (quad.boundary !== undefined && this.hides(model, adjacentAt(x, y, z, quad.boundary)))
+                            const { boundary } = quad;
+                            if (boundary !== undefined && this.hides(model, adjacentAt(x, y, z, boundary), boundary, state, variant))
                                 continue;
                             emit(x, y, z, quad.corners, quad.uv, quad.doubleSided ? doubleSidedOrder : quadOrder, color, tiles?.[quad.face] ?? -1, material, quad.face, quad.doubleSided ? null : quadFace(quad.corners) ?? null);
                         }
@@ -4527,7 +4541,7 @@ class Terrain {
                     }
                     let color;
                     for (let f = 0; f < faces.length; f++) {
-                        if (this.hides(model, adjacentAt(x, y, z, f)))
+                        if (this.hides(model, adjacentAt(x, y, z, f), f, state, variant))
                             continue;
                         color ??= stateColor(state);
                         emit(x, y, z, faces[f].corners, undefined, cubeOrder, color, tiles?.[f] ?? -1, material, f, f);
@@ -6190,7 +6204,8 @@ function pane(connections) {
             result.push(...quads.map(quad => rotate(quad, turns)));
         }
         else {
-            result.push(rotate(plane(5, post, postEnd, [9, 0, 7, 16]), turn));
+            const uv = turn === 1 || turn === 2 ? [7, 0, 9, 16] : [9, 0, 7, 16];
+            result.push(rotate(plane(5, post, postEnd, uv), turn));
         }
     }
     return result;

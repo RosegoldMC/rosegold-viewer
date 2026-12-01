@@ -103,7 +103,8 @@ function pane(connections: number): ModelQuad[] {
       );
       result.push(...quads.map(quad => rotate(quad, turns)));
     } else {
-      result.push(rotate(plane(5, post, postEnd, [9, 0, 7, 16]), turn));
+      const uv: UvRect = turn === 1 || turn === 2 ? [7, 0, 9, 16] : [9, 0, 7, 16];
+      result.push(rotate(plane(5, post, postEnd, uv), turn));
     }
   }
   return result;

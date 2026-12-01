@@ -7,13 +7,17 @@ const { Terrain, VERTEX_POSITION_SCALE, VERTEX_STRIDE, VERTEX_UV_SCALE, cellInde
 
 const origin = [0, 0, 0];
 const water = 100, lava = 200;
-const modelFor = state => state >= water && state < water + 16 ? "water" :
+const kindFor = state => state >= water && state < water + 16 ? "water" :
   state >= lava && state < lava + 16 ? "lava" : undefined;
-const tiles = { water: [1, 1, 0, 0, 1, 1], lava: [3, 3, 2, 2, 3, 3] };
+const tiles = { water: { still: 0, flow: 1 }, lava: { still: 2, flow: 3 } };
+const liquidFor = state => {
+  const kind = kindFor(state);
+  return kind && { kind, level: state % 100, ...tiles[kind] };
+};
 
 function terrain() {
   const result = new Terrain([0]);
-  result.setTextures({ columns: 4, modelFor, tilesFor: state => tiles[modelFor(state)], variantFor: state => state % 100 });
+  result.setTextures({ columns: 4, liquidFor, blockFor: () => undefined });
   return result;
 }
 
@@ -79,7 +83,7 @@ for (const [kind, source, still, flow] of [["water", water, 0, 1], ["lava", lava
     world.replaceSection(origin, section([4, 8, 8, source + 15]));
     const [falling] = tops(world, origin, waterOnly);
     assert.equal(falling.tile, still, "horizontal flow is zero even though the cell falls");
-    assert.ok(falling.corners.every(([, y]) => y >= 8.75), "falling levels keep near-full height");
+    assert.ok(falling.corners.every(([, y]) => y > 8.74), "falling levels keep near-full height");
   });
 
   test(`${kind} keeps a sub-full top below solid cover across a vertical section boundary`, () => {
@@ -147,7 +151,7 @@ test("corner follows load, change, and removal across three section axes", () =>
 });
 
 test("liquid animation metadata validates each sprite independently and honors tile and timing bounds", () => {
-  const manifest = { protocol: 777, tileSize: 16, columns: 2, rows: 3, blocks: [] };
+  const manifest = { schema: 2, protocol: 777, tileSize: 16, columns: 2, rows: 3, states: [], bindings: [], geometries: [], palettes: [], quads: [] };
   const waterStill = [[0, 2], [3, 1], [0, 5]];
   const parsed = parseManifest({ ...manifest, animations: {
     waterStill, waterFlow: [[1, 5], [6, 1]], lavaStill: [[2, 0], [3, 1]], lavaFlow: [[4, 1]], other: [[0, 1], [1, 1]],

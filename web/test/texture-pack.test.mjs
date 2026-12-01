@@ -34,7 +34,7 @@ function host({ description = cdnDescription(), status = 200, broken = new Set()
     const name = url.slice(url.lastIndexOf("/", url.length - 1) + 1);
     const file = url.includes("/gui/") ? `gui/${name}` : name;
     if (broken.has(file)) throw new TypeError("Failed to fetch");
-    if (file === "atlas.json") return new Response(JSON.stringify({ protocol: atlasProtocol, tileSize: 16, columns: 2, rows: 1, blocks: [] }));
+    if (file === "atlas.json") return new Response(JSON.stringify({ schema: 2, protocol: atlasProtocol, tileSize: 16, columns: 2, rows: 1, states: [], bindings: [], geometries: [], palettes: [], quads: [] }));
     if (file === "atlas.png") return new Response(pngHeader(32, 16));
     if (file === "entities.json") return new Response(JSON.stringify({ width: 64, height: 64, textures: { cow: [0, 0, 64, 32] } }));
     return new Response(pngHeader(64, 64));

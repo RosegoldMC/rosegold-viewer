@@ -227,7 +227,7 @@ function fakeGl() {
 const atlas = {
   columns: 4, rows: 4, itemIcons: new Map([["wheat", 5]]),
   itemBlocks: new Map([["hay_block", [1, 2, 3, 4, 5, 6]]]),
-  tilesFor: () => undefined,
+  blockFor: () => undefined,
 };
 const pack = {
   image: { width: 128, height: 128, close() { this.closed = true; } }, width: 128, height: 128,
@@ -353,7 +353,7 @@ test("failed skin lookups are remembered within a bound and not retried every fr
   assert.equal(calls, 24);
 });
 
-const manifestBase = { protocol: 777, tileSize: 16, columns: 4, rows: 4, blocks: [] };
+const manifestBase = { schema: 2, protocol: 777, tileSize: 16, columns: 4, rows: 4, states: [], bindings: [], geometries: [], palettes: [], quads: [] };
 
 test("itemBlocks are parsed strictly and drive a cube drop through the parsed atlas", () => {
   const good = parseManifest({ ...manifestBase, itemIcons: { wheat: 5 }, itemBlocks: { hay_block: [9, 9, 10, 10, 9, 9] } });
@@ -363,7 +363,7 @@ test("itemBlocks are parsed strictly and drive a cube drop through the parsed at
   }
   assert.equal(parseManifest(manifestBase).itemBlocks, undefined);
 
-  const parsed = { columns: 4, rows: 4, itemIcons: good.itemIcons, itemBlocks: good.itemBlocks, tilesFor: () => undefined };
+  const parsed = { columns: 4, rows: 4, itemIcons: good.itemIcons, itemBlocks: good.itemBlocks, blockFor: () => undefined };
   const { env, layer, context } = drawable();
   layer.replaceAll([{ id: 1, kind: "item", x: 0, y: 0, z: 3, yaw: 0, pitch: 0, item: "hay_block", count: 1 }]);
   layer.draw({ ...context, atlas: parsed });

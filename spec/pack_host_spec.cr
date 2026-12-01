@@ -55,6 +55,29 @@ describe RosegoldViewer::Host do
     end
   end
 
+  it "serves local pack files above the 1 MiB control response limit" do
+    with_temp_dir do |dir|
+      png = png_bytes
+      large = Bytes.new(3 * 1024 * 1024 + 7)
+      large.copy_from(png.to_unsafe, png.size)
+      File.write(File.join(dir, "atlas.png"), large)
+      json = %({"schema":2,"filler":"#{"x" * (2 * 1024 * 1024)}"})
+      File.write(File.join(dir, "atlas.json"), json)
+      host = RosegoldViewer::Host.new(pack_directory: dir)
+      pairing = host.enable.not_nil!
+      begin
+        response = get(pairing.url, "/local-pack/atlas.png")
+        response.status_code.should eq 200
+        response.body.bytesize.should eq large.size
+        get(pairing.url, "/local-pack/atlas.json").body.bytesize.should eq json.bytesize
+        File.write(File.join(dir, "atlas.png"), Bytes.new(4 * 1024 * 1024 + 1))
+        RosegoldViewer::Pack.new(dir)["atlas.png"]?.should be_nil
+      ensure
+        host.disable
+      end
+    end
+  end
+
   it "answers pack requests as not found without a pack" do
     host = RosegoldViewer::Host.new
     pairing = host.enable.not_nil!
@@ -75,7 +98,7 @@ describe RosegoldViewer::Host do
           response.status_code.should eq 200
           response.headers["Content-Type"].should eq "application/json"
           response.body.should eq RosegoldViewer::PackIndex.source_json(protocol, textures)
-          JSON.parse(response.body)["base"].should eq "https://cdn.jsdelivr.net/gh/RosegoldMC/rosegold-viewer-packs@v2/#{protocol}/#{textures.key}/"
+          JSON.parse(response.body)["base"].should eq "https://cdn.jsdelivr.net/gh/RosegoldMC/rosegold-viewer-packs@v3/#{protocol}/#{textures.key}/"
           get(pairing.url, "/local-pack/atlas.png").status_code.should eq 404
         ensure
           host.disable

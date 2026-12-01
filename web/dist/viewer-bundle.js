@@ -906,6 +906,10 @@ const atlas_js_1 = require("./atlas.js");
 const liquid_js_1 = require("./liquid.js");
 const terrain_js_1 = require("./terrain.js");
 const breakVertexStride = 10 * Float32Array.BYTES_PER_ELEMENT;
+// Remeshing is metered so a burst of dense sections spreads over frames instead of stalling one.
+const MESH_FRAME_MS = 12;
+const MESH_FRAME_BYTES = 64 * 1024 * 1024;
+const MAX_RESIDENT_BYTES = 768 * 1024 * 1024;
 const pathVertexStride = 6 * Float32Array.BYTES_PER_ELEMENT;
 const vertexSource = `#version 300 es
 layout(location = 0) in vec3 a_position;
@@ -958,7 +962,8 @@ void main() {
   if (u_textured && v_tile.x < 254.5) {
     vec2 tile = v_tile;
     vec2 local = v_local;
-    if (v_material >= ${liquid_js_1.FIRST_LIQUID_MATERIAL}.0) {
+    bool liquid = v_material >= ${liquid_js_1.FIRST_LIQUID_MATERIAL}.0 && v_material < ${terrain_js_1.TRANSLUCENT_MATERIAL}.0;
+    if (liquid) {
       int sprite = int(v_material) - ${liquid_js_1.FIRST_LIQUID_MATERIAL};
       if (sprite >= ${liquid_js_1.FLOW_TOP_MATERIAL_OFFSET}) {
         sprite -= ${liquid_js_1.FLOW_TOP_MATERIAL_OFFSET};
@@ -971,15 +976,12 @@ void main() {
     vec4 sampled = texture(u_atlas, texel / u_atlasSize);
     if (u_water) {
       if (sampled.a < 0.004) discard;
-      color = vec4(sampled.rgb * vec3(0.247, 0.463, 0.894) * v_shade, sampled.a);
+      vec3 tint = liquid ? vec3(0.247, 0.463, 0.894) : v_color;
+      color = vec4(sampled.rgb * tint * v_shade, sampled.a);
       return;
     }
-    if (sampled.a < 0.5) {
-      if (v_material == 1.0) discard;
-      color = vec4(v_color * v_shade, 1.0);
-      return;
-    }
-    color = vec4(sampled.rgb * v_shade, 1.0);
+    if (v_material == 1.0 && sampled.a < 0.5) discard;
+    color = vec4(sampled.rgb * v_color * v_shade, 1.0);
     return;
   }
   color = vec4(v_color * v_shade, 1.0);
@@ -1065,9 +1067,14 @@ class TerrainRenderer {
     liquidTimer = null;
     frame = null;
     disposed = false;
+    residentBytes = 0;
+    warnedResident = false;
+    /** Sections rejected at the resident cap, with the bytes they still need. */
+    deferred = new Map();
+    meshedWith = null;
     constructor(canvas, options) {
         this.canvas = canvas;
-        this.terrain = new terrain_js_1.Terrain(options.airStateIds, undefined, missing => console.warn((0, terrain_js_1.describeMissingTexture)(missing)));
+        this.terrain = new terrain_js_1.Terrain(options.airStateIds, missing => console.warn((0, terrain_js_1.describeMissingTexture)(missing)));
         this.onStatus = options.onStatus;
         this.onTextureStatus = options.onTextureStatus;
         this.onBreakingDrawn = options.onBreakingDrawn;
@@ -1136,7 +1143,12 @@ class TerrainRenderer {
         this.texture = null;
     }
     setTextured(value) {
-        this.terrain.setTextures(value ? this.atlas : null);
+        const source = value ? this.atlas : null;
+        // Meshes carry the previous atlas's tile indices and texturing mode, so none may be drawn again.
+        if (source !== this.meshedWith)
+            this.releaseMeshes();
+        this.meshedWith = source;
+        this.terrain.setTextures(source);
         if (this.textured !== value) {
             this.textured = value;
             this.onTextureStatus?.(value);
@@ -1252,6 +1264,8 @@ class TerrainRenderer {
         this.entities?.attach(gl);
         gl.enable(gl.CULL_FACE);
         gl.enable(gl.DEPTH_TEST);
+        // Coplanar overlays, such as grass block sides, are drawn after their base at equal depth.
+        gl.depthFunc(gl.LEQUAL);
         gl.clearColor(0.105, 0.143, 0.207, 1);
         this.terrain.markAllDirty();
         this.requestDraw();
@@ -1273,6 +1287,7 @@ class TerrainRenderer {
         this.releaseTexture();
         this.entities?.release();
         this.terrain.setTextures(null);
+        this.meshedWith = null;
         if (this.textured) {
             this.textured = false;
             this.onTextureStatus?.(false);
@@ -1284,18 +1299,30 @@ class TerrainRenderer {
         this.pipeline = null;
     }
     releaseBuffers() {
+        this.releaseMeshes();
+        if (this.pathBuffer && this.gl && !this.gl.isContextLost())
+            this.gl.deleteBuffer(this.pathBuffer);
+        this.pathBuffer = null;
+        this.releaseBreakBuffer();
+    }
+    releaseMeshes() {
         if (this.gl && !this.gl.isContextLost()) {
             for (const mesh of this.meshes.values())
                 this.gl.deleteBuffer(mesh.buffer);
             for (const mesh of this.waterMeshes.values())
                 this.gl.deleteBuffer(mesh.buffer);
-            if (this.pathBuffer)
-                this.gl.deleteBuffer(this.pathBuffer);
         }
         this.meshes.clear();
         this.waterMeshes.clear();
-        this.pathBuffer = null;
-        this.releaseBreakBuffer();
+        this.residentBytes = 0;
+        this.deferred.clear();
+        this.warnedResident = false;
+    }
+    deferredFits() {
+        for (const { bytes } of this.deferred.values())
+            if (this.residentBytes + bytes <= MAX_RESIDENT_BYTES)
+                return true;
+        return false;
     }
     releaseBreakBuffer() {
         if (this.breakBuffer && this.gl && !this.gl.isContextLost())
@@ -1332,7 +1359,6 @@ class TerrainRenderer {
         gl.vertexAttribPointer(1, 3, gl.FLOAT, false, breakVertexStride, 3 * Float32Array.BYTES_PER_ELEMENT);
         gl.vertexAttribPointer(2, 2, gl.FLOAT, false, breakVertexStride, 6 * Float32Array.BYTES_PER_ELEMENT);
         gl.vertexAttribPointer(3, 2, gl.FLOAT, false, breakVertexStride, 8 * Float32Array.BYTES_PER_ELEMENT);
-        gl.depthFunc(gl.LEQUAL);
         gl.enable(gl.POLYGON_OFFSET_FILL);
         gl.polygonOffset(-1, -1);
         gl.enable(gl.BLEND);
@@ -1342,7 +1368,6 @@ class TerrainRenderer {
         gl.depthMask(true);
         gl.disable(gl.BLEND);
         gl.disable(gl.POLYGON_OFFSET_FILL);
-        gl.depthFunc(gl.LESS);
         gl.uniform1i(pipeline.overlay, 0);
         return true;
     }
@@ -1403,8 +1428,8 @@ class TerrainRenderer {
             gl.drawArrays(gl.TRIANGLES, 0, count);
         }
     }
-    // Sections are sorted far to near; quads inside one section are unsorted. Water faces against
-    // water are culled by the mesher, so local overlaps are limited to a single surface layer.
+    // Sections are sorted far to near; quads inside one section are unsorted, so overlapping
+    // translucent faces in one section (stained glass behind water) can blend in the wrong order.
     drawWater(gl, pipeline, eye) {
         const distance = ({ position }) => position.reduce((sum, value, axis) => sum + (value * terrain_js_1.SECTION_SIZE + terrain_js_1.SECTION_SIZE / 2 - eye[axis]) ** 2, 0);
         const sorted = [...this.waterMeshes.values()].sort((a, b) => distance(b) - distance(a));
@@ -1467,20 +1492,48 @@ class TerrainRenderer {
                 if (this.terrain.hasSection(key))
                     continue;
                 gl.deleteBuffer(mesh.buffer);
+                this.residentBytes -= mesh.count * terrain_js_1.VERTEX_STRIDE;
                 meshes.delete(key);
             }
         }
-        for (const position of this.terrain.takeDirty()) {
+        let free = MAX_RESIDENT_BYTES - this.residentBytes;
+        for (const [key, { position, bytes }] of this.deferred) {
+            if (!this.terrain.hasSection(key)) {
+                this.deferred.delete(key);
+            }
+            else if (bytes <= free) {
+                this.terrain.markDirty(position);
+                this.deferred.delete(key);
+                free -= bytes;
+            }
+        }
+        const started = performance.now();
+        let uploaded = 0;
+        const queue = this.terrain.takeDirty(Infinity, pose?.eye);
+        let next = 0;
+        while (next < queue.length && uploaded < MESH_FRAME_BYTES && performance.now() - started < MESH_FRAME_MS) {
+            const position = queue[next++];
             const key = (0, terrain_js_1.sectionKey)(position);
+            this.deferred.delete(key);
             for (const [meshes, waterOnly] of [[this.meshes, false], [this.waterMeshes, true]]) {
                 const previous = meshes.get(key);
                 if (previous) {
                     gl.deleteBuffer(previous.buffer);
+                    this.residentBytes -= previous.count * terrain_js_1.VERTEX_STRIDE;
                     meshes.delete(key);
                 }
                 const vertices = this.terrain.mesh(position, waterOnly);
                 if (!vertices)
                     continue;
+                if (this.residentBytes + vertices.length > MAX_RESIDENT_BYTES) {
+                    if (!this.warnedResident)
+                        console.warn(`Terrain exceeds ${MAX_RESIDENT_BYTES >> 20} MiB of vertices; some sections are not drawn`);
+                    this.warnedResident = true;
+                    this.deferred.set(key, { position, bytes: (this.deferred.get(key)?.bytes ?? 0) + vertices.length });
+                    continue;
+                }
+                uploaded += vertices.length;
+                this.residentBytes += vertices.length;
                 const buffer = gl.createBuffer();
                 if (!buffer) {
                     this.stopDrawing();
@@ -1494,13 +1547,19 @@ class TerrainRenderer {
                 if (this.atlas?.animations) {
                     for (let i = 13; i < vertices.length; i += terrain_js_1.VERTEX_STRIDE * 3) {
                         const material = vertices[i];
-                        if (material >= liquid_js_1.FIRST_LIQUID_MATERIAL)
+                        if (material >= liquid_js_1.FIRST_LIQUID_MATERIAL && material < terrain_js_1.TRANSLUCENT_MATERIAL)
                             liquids |= 1 << ((material - liquid_js_1.FIRST_LIQUID_MATERIAL) % liquid_js_1.LIQUID_SPRITES.length);
                     }
                 }
                 meshes.set(key, { position, buffer, count: vertices.length / terrain_js_1.VERTEX_STRIDE, liquids });
             }
         }
+        while (next < queue.length)
+            this.terrain.markDirty(queue[next++]);
+        if (this.deferred.size === 0)
+            this.warnedResident = false;
+        if (this.terrain.hasDirty() || this.deferredFits())
+            this.requestDraw();
         const scale = Math.min(window.devicePixelRatio, 2);
         const width = Math.max(1, Math.round(this.canvas.clientWidth * scale));
         const height = Math.max(1, Math.round(this.canvas.clientHeight * scale));
@@ -3742,121 +3801,242 @@ function cameraMatrix([x, y, z], aspect, yaw) {
   "./atlas.js": (require, exports) => {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.BREAK_STAGES = exports.NO_TILE = exports.MAX_ITEM_BLOCKS = exports.MAX_ITEM_ICONS = exports.MAX_RANGES = exports.MAX_JSON_BYTES = exports.MAX_PNG_BYTES = exports.MAX_ROWS = exports.MAX_COLUMNS = exports.TILE_SIZE = void 0;
+exports.MAX_COVERAGE_WORK = exports.FACE_SHADE = exports.LAYER_TRANSLUCENT = exports.LAYER_CUTOUT = exports.LAYER_OPAQUE = exports.BREAK_STAGES = exports.MAX_ITEM_BLOCKS = exports.MAX_ITEM_ICONS = exports.MAX_REGISTRY = exports.MAX_REFERENCES = exports.MAX_SLOTS = exports.MAX_FACES = exports.MAX_QUADS = exports.MAX_PALETTES = exports.MAX_GEOMETRIES = exports.MAX_BINDINGS = exports.MAX_STATES = exports.MAX_JSON_BYTES = exports.MAX_PNG_BYTES = exports.MAX_ROWS = exports.MAX_COLUMNS = exports.TILE_SIZE = exports.ATLAS_SCHEMA = void 0;
+exports.quadFace = quadFace;
+exports.coveredFaces = coveredFaces;
 exports.parseManifest = parseManifest;
 exports.lookupNames = lookupNames;
-exports.lookupInvisible = lookupInvisible;
-exports.lookupTiles = lookupTiles;
-exports.lookupModels = lookupModels;
-exports.lookupVariants = lookupVariants;
+exports.lookupBlocks = lookupBlocks;
 exports.loadAtlas = loadAtlas;
 const protocol_js_1 = require("./protocol.js");
 const liquid_js_1 = require("./liquid.js");
 const pack_source_js_1 = require("./pack-source.js");
+exports.ATLAS_SCHEMA = 2;
 exports.TILE_SIZE = 16;
-exports.MAX_COLUMNS = 38;
-exports.MAX_ROWS = 32;
-exports.MAX_PNG_BYTES = 1024 * 1024;
-exports.MAX_JSON_BYTES = 256 * 1024;
-exports.MAX_RANGES = 8192;
-exports.MAX_ITEM_ICONS = 1024;
-exports.MAX_ITEM_BLOCKS = 1024;
-exports.NO_TILE = -1;
+exports.MAX_COLUMNS = 64;
+exports.MAX_ROWS = 64;
+exports.MAX_PNG_BYTES = 4 * 1024 * 1024;
+exports.MAX_JSON_BYTES = 4 * 1024 * 1024;
+exports.MAX_STATES = 65536;
+exports.MAX_BINDINGS = 65535;
+exports.MAX_GEOMETRIES = 8192;
+exports.MAX_PALETTES = 65535;
+exports.MAX_QUADS = 32768;
+exports.MAX_FACES = 128;
+exports.MAX_SLOTS = 32;
+exports.MAX_REFERENCES = 262144;
+exports.MAX_REGISTRY = 8192;
+exports.MAX_ITEM_ICONS = 2048;
+exports.MAX_ITEM_BLOCKS = 2048;
 exports.BREAK_STAGES = 10;
-const MODEL_VARIANT_MAX = {
-    leaves: 0, cross: 0, crop: 0, glass: 0,
-    fence: 15, pane: 15, composter: 8, lantern: 1, torch: 0, rail: 9, stairs: 39, water: 15, lava: 15,
-    mesh: 255,
-};
-const MODELS = Object.keys(MODEL_VARIANT_MAX);
-const LEGACY_MESHES = new Set(["slab", "wall", "lily_pad", "campfire", "hopper", "chest", "trapdoor"]);
-const MAX_MESH_QUADS = 1024;
-const MAX_QUADS_PER_VARIANT = 48;
+exports.LAYER_OPAQUE = 0;
+exports.LAYER_CUTOUT = 1;
+exports.LAYER_TRANSLUCENT = 2;
+// Brightness per face index (+x, -x, +y, -y, +z, -z), the vanilla directional values.
+exports.FACE_SHADE = [0.6, 0.6, 1, 0.5, 0.8, 0.8];
+const UNSHADED = 6;
 function isInt(value, min, max) {
     return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
 }
+function isNumber(value, min, max) {
+    return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
+}
+function list(value, max, what) {
+    if (!Array.isArray(value) || value.length > max)
+        throw new Error(`Invalid atlas ${what}`);
+    return value;
+}
+function quadFace(corners) {
+    const ux = corners[3] - corners[0], uy = corners[4] - corners[1], uz = corners[5] - corners[2];
+    const vx = corners[6] - corners[0], vy = corners[7] - corners[1], vz = corners[8] - corners[2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
+    const axis = ax >= ay && ax >= az ? 0 : ay >= az ? 1 : 2;
+    const n = axis === 0 ? nx : axis === 1 ? ny : nz;
+    if (Math.abs(n) < 1e-9)
+        return undefined;
+    return axis * 2 + (n > 0 ? 0 : 1);
+}
+function parseQuads(value) {
+    return list(value, exports.MAX_QUADS, "quads").map(raw => {
+        const quad = list(raw, 24, "quad");
+        if (quad.length !== 24)
+            throw new Error("Invalid atlas quad");
+        const [slot, cull, tinted, shade] = quad.slice(20);
+        if (!quad.slice(0, 12).every(v => isNumber(v, -32, 48)) || !quad.slice(12, 20).every(v => isNumber(v, 0, 16))
+            || !isInt(slot, 0, exports.MAX_SLOTS - 1) || !isInt(cull, -1, 5) || !isInt(tinted, 0, 1) || !isInt(shade, -1, UNSHADED)) {
+            throw new Error("Invalid atlas quad");
+        }
+        const corners = quad.slice(0, 12).map(v => v / 16);
+        const face = shade === -1 ? quadFace(corners) : shade;
+        const brightness = shade === UNSHADED || face === undefined ? 1 : exports.FACE_SHADE[face];
+        return { corners, uv: quad.slice(12, 20).map(v => v / 16), slot, cull, tinted: tinted === 1, brightness };
+    });
+}
+exports.MAX_COVERAGE_WORK = 1 << 24;
+/** Corners trace the rectangle's edges in order, so both triangles share the first one's winding. */
+function isRectangle(c, a, b) {
+    let previous = -1;
+    for (let k = 0; k < 4; k++) {
+        const i = k * 3, n = (k + 1) % 4 * 3;
+        const alongA = c[n + a] !== c[i + a], alongB = c[n + b] !== c[i + b];
+        if (alongA === alongB)
+            return false;
+        const edge = alongA ? 0 : 1;
+        if (edge === previous)
+            return false;
+        previous = edge;
+    }
+    return true;
+}
+/**
+ * Faces whose whole square is covered by outward, opaque, rectangular quads that cull toward it.
+ * Only faces in `claimed` are checked; `budget` is charged per quad examined and per cell marked,
+ * and an exhausted budget proves nothing.
+ */
+function coveredFaces(quads, layers, claimed = 63, budget = { left: Infinity }) {
+    let mask = 0;
+    const covered = new Uint8Array(256);
+    for (let face = 0; face < 6; face++) {
+        if (!(claimed & (1 << face)))
+            continue;
+        const axis = face >> 1, plane = face % 2 ? 0 : 1;
+        const a = axis === 0 ? 1 : 0, b = axis === 2 ? 1 : 2;
+        covered.fill(0);
+        let count = 0;
+        for (const quad of quads) {
+            if (--budget.left < 0)
+                return 0;
+            const c = quad.corners;
+            if (quad.cull !== face || layers[quad.slot] !== exports.LAYER_OPAQUE)
+                continue;
+            if (c[axis] !== plane || c[3 + axis] !== plane || c[6 + axis] !== plane || c[9 + axis] !== plane)
+                continue;
+            if (!isRectangle(c, a, b) || quadFace(c) !== face)
+                continue;
+            const i0 = Math.max(0, Math.ceil(Math.min(c[a], c[3 + a], c[6 + a], c[9 + a]) * 16));
+            const i1 = Math.min(16, Math.floor(Math.max(c[a], c[3 + a], c[6 + a], c[9 + a]) * 16));
+            const j0 = Math.max(0, Math.ceil(Math.min(c[b], c[3 + b], c[6 + b], c[9 + b]) * 16));
+            const j1 = Math.min(16, Math.floor(Math.max(c[b], c[3 + b], c[6 + b], c[9 + b]) * 16));
+            if (i0 >= i1 || j0 >= j1)
+                continue;
+            budget.left -= (i1 - i0) * (j1 - j0);
+            if (budget.left < 0)
+                return 0;
+            for (let i = i0; i < i1; i++) {
+                for (let j = j0; j < j1; j++) {
+                    if (!covered[i * 16 + j]) {
+                        covered[i * 16 + j] = 1;
+                        count++;
+                    }
+                }
+            }
+            if (count === 256)
+                break;
+        }
+        if (count === 256)
+            mask |= 1 << face;
+    }
+    return mask;
+}
+function parseBindings(root, tiles) {
+    const quads = parseQuads(root.quads);
+    let references = 0;
+    const geometries = list(root.geometries, exports.MAX_GEOMETRIES, "geometries").map(raw => {
+        const ids = list(raw, exports.MAX_FACES, "geometry");
+        references += ids.length;
+        if (references > exports.MAX_REFERENCES || !ids.every(id => isInt(id, 0, quads.length - 1)))
+            throw new Error("Invalid atlas geometry");
+        return ids.map(id => quads[id]);
+    });
+    const palettes = list(root.palettes, exports.MAX_PALETTES, "palettes").map(raw => {
+        const entries = list(raw, exports.MAX_SLOTS * 2, "palette");
+        if (entries.length % 2 || !entries.every((v, i) => i % 2 ? isInt(v, exports.LAYER_OPAQUE, exports.LAYER_TRANSLUCENT) : isInt(v, 0, tiles - 1))) {
+            throw new Error("Invalid atlas palette");
+        }
+        return entries;
+    });
+    const proofs = new Map();
+    const budget = { left: exports.MAX_COVERAGE_WORK };
+    return list(root.bindings, exports.MAX_BINDINGS, "bindings").map(raw => {
+        const entry = list(raw, 5, "binding");
+        const [geometry, palette, tint, opaque, selfCull] = entry;
+        if (entry.length !== 5 || !isInt(geometry, 0, geometries.length - 1) || !isInt(palette, 0, palettes.length - 1)
+            || !isInt(tint, -1, 0xffffff) || !isInt(opaque, 0, 63) || !isInt(selfCull, 0, 63))
+            throw new Error("Invalid atlas binding");
+        const entries = palettes[palette];
+        const bound = geometries[geometry];
+        if (bound.some(quad => quad.slot * 2 >= entries.length))
+            throw new Error("Invalid atlas binding");
+        const layers = entries.filter((_, i) => i % 2 === 1);
+        let opaqueSlots = 0;
+        layers.forEach((layer, slot) => { if (layer === exports.LAYER_OPAQUE)
+            opaqueSlots |= 1 << slot; });
+        return {
+            quads: bound,
+            tiles: entries.filter((_, i) => i % 2 === 0),
+            layers,
+            tint: tint < 0 ? undefined : [tint >> 16, (tint >> 8) & 255, tint & 255],
+            // A pack may only claim occlusion its own geometry proves; anything else could cut holes.
+            opaque: opaque === 0 ? 0 : proof(proofs, (geometry * 2 ** 32 + (opaqueSlots >>> 0)) * 64 + opaque, () => coveredFaces(bound, layers, opaque, budget)),
+            selfCull,
+        };
+    });
+}
+function proof(cache, key, compute) {
+    let mask = cache.get(key);
+    if (mask === undefined)
+        cache.set(key, mask = compute());
+    return mask;
+}
+function parseStates(value, bindings) {
+    const states = list(value, exports.MAX_STATES, "states");
+    const result = new Int32Array(states.length);
+    states.forEach((id, i) => {
+        if (!isInt(id, -1, bindings - 1))
+            throw new Error("Invalid atlas states");
+        result[i] = id;
+    });
+    return result;
+}
+function parseLiquids(value, tiles) {
+    if (value === undefined)
+        return [];
+    if (!value || typeof value !== "object" || Array.isArray(value))
+        throw new Error("Invalid atlas liquids");
+    return ["water", "lava"].flatMap(kind => {
+        const range = value[kind];
+        if (range === undefined)
+            return [];
+        const [min, max, still, flow] = list(range, 4, "liquids");
+        if (!isInt(min, 0, exports.MAX_STATES - 1) || !isInt(max, min, Math.min(min + 15, exports.MAX_STATES - 1))
+            || !isInt(still, 0, tiles - 1) || !isInt(flow, 0, tiles - 1))
+            throw new Error("Invalid atlas liquids");
+        return [[kind, min, max, still, flow]];
+    });
+}
 function parseManifest(value) {
     const root = value;
-    const protocol = root?.protocol;
-    if (!root || typeof root !== "object" || !(0, protocol_js_1.isProtocol)(protocol) || root.tileSize !== exports.TILE_SIZE)
+    if (!root || typeof root !== "object")
         throw new Error("Unsupported atlas manifest");
-    const { columns, rows, blocks } = root;
+    if (root.schema !== exports.ATLAS_SCHEMA) {
+        throw new Error(`Texture pack format ${typeof root.schema === "number" ? root.schema : 1} is not ${exports.ATLAS_SCHEMA}; rebuild the pack with this viewer's tools`);
+    }
+    const protocol = root.protocol;
+    if (!(0, protocol_js_1.isProtocol)(protocol) || root.tileSize !== exports.TILE_SIZE)
+        throw new Error("Unsupported atlas manifest");
+    const { columns, rows } = root;
     if (!isInt(columns, 1, exports.MAX_COLUMNS) || !isInt(rows, 1, exports.MAX_ROWS))
         throw new Error("Atlas exceeds bounds");
-    if (!Array.isArray(blocks) || blocks.length > exports.MAX_RANGES)
-        throw new Error("Invalid atlas blocks");
-    const meshes = parseMeshes(root.models);
-    const ranges = [];
-    const legacy = new Set();
-    for (const block of blocks) {
-        const { min, max, faces, model, variant } = (block ?? {});
-        if (!isInt(min, 0, 65535) || !isInt(max, min, 65535))
-            throw new Error("Invalid atlas state range");
-        if (!Array.isArray(faces) || faces.length !== 6 || !faces.every(tile => isInt(tile, exports.NO_TILE, columns * rows - 1))) {
-            throw new Error("Invalid atlas faces");
-        }
-        const range = { min, max, faces: faces };
-        if (typeof model === "string" && LEGACY_MESHES.has(model)) {
-            legacy.add(range);
-        }
-        else {
-            if (model !== undefined) {
-                if (typeof model !== "string" || !Object.hasOwn(MODEL_VARIANT_MAX, model))
-                    throw new Error("Invalid atlas block model");
-                range.model = model;
-            }
-            if (variant !== undefined) {
-                if (!range.model || !isInt(variant, 0, MODEL_VARIANT_MAX[range.model]))
-                    throw new Error("Invalid atlas model variant");
-                range.variant = variant;
-            }
-            if (range.model === "mesh") {
-                const mesh = range.variant === undefined ? undefined : meshes?.[range.variant];
-                if (!mesh || mesh.quads.some(quad => range.faces[quad.face] === exports.NO_TILE))
-                    throw new Error("Invalid atlas mesh binding");
-            }
-        }
-        ranges.push(range);
-    }
-    ranges.sort((a, b) => a.min - b.min);
-    for (let i = 1; i < ranges.length; i++)
-        if (ranges[i].min <= ranges[i - 1].max)
-            throw new Error("Overlapping atlas ranges");
     const tiles = columns * rows;
-    return { protocol, columns, rows, ranges: legacy.size ? ranges.filter(range => !legacy.has(range)) : ranges, meshes, breakStages: parseBreakStages(root.breakStages, tiles),
-        itemIcons: parseItemIcons(root.itemIcons, tiles), itemBlocks: parseItemBlocks(root.itemBlocks, tiles), animations: parseAnimations(root.animations, tiles),
-        registry: parseRegistry(root.registry), invisible: parseInvisible(root.invisible) };
-}
-function parseMeshes(value) {
-    if (value === undefined)
-        return undefined;
-    const { quads, variants } = (value ?? {});
-    if (!Array.isArray(quads) || quads.length > MAX_MESH_QUADS || !Array.isArray(variants)
-        || variants.length > MODEL_VARIANT_MAX.mesh + 1)
-        throw new Error("Invalid atlas meshes");
-    const vector = (input, size, min, max) => Array.isArray(input) && input.length === size && input.every(value => typeof value === "number" && value >= min && value <= max);
-    const faces = quads.map((quad) => {
-        if (!Array.isArray(quad) || quad.length !== 4)
-            throw new Error("Invalid atlas quad");
-        const [corners, uv, face, boundary] = quad;
-        if (!vector(corners, 12, -2, 3) || !vector(uv, 8, 0, 1) || !isInt(face, 0, 5)
-            || (boundary !== null && (!isInt(boundary, 0, 5) || !corners.every((coordinate, i) => i % 3 !== (boundary >> 1) || coordinate === 1 - boundary % 2))))
-            throw new Error("Invalid atlas quad");
-        return { corners, uv, face, boundary: boundary ?? undefined };
-    });
-    return variants.map(variant => {
-        if (!Array.isArray(variant) || variant.length !== 2)
-            throw new Error("Invalid atlas mesh variant");
-        const [cutout, ids] = variant;
-        if (typeof cutout !== "boolean" || !Array.isArray(ids) || ids.length > MAX_QUADS_PER_VARIANT
-            || !ids.every(id => isInt(id, 0, faces.length - 1)))
-            throw new Error("Invalid atlas mesh variant");
-        return { cutout, quads: ids.map(id => faces[id]) };
-    });
+    const bindings = parseBindings(root, tiles);
+    return { protocol, columns, rows, states: parseStates(root.states, bindings.length), bindings, liquids: parseLiquids(root.liquids, tiles),
+        breakStages: parseBreakStages(root.breakStages, tiles), itemIcons: parseItemIcons(root.itemIcons, tiles),
+        itemBlocks: parseItemBlocks(root.itemBlocks, tiles), animations: parseAnimations(root.animations, tiles), registry: parseRegistry(root.registry) };
 }
 function parseRegistry(value) {
     const { max, blocks } = (value ?? {});
-    if (!isInt(max, 0, 65535) || !Array.isArray(blocks) || blocks.length === 0 || blocks.length > exports.MAX_RANGES)
+    if (!isInt(max, 0, exports.MAX_STATES - 1) || !Array.isArray(blocks) || blocks.length === 0 || blocks.length > exports.MAX_REGISTRY)
         return undefined;
     let previous = -1;
     for (const entry of blocks) {
@@ -3867,24 +4047,13 @@ function parseRegistry(value) {
     }
     return { max, blocks: blocks };
 }
-function parseInvisible(value) {
-    if (!Array.isArray(value) || value.length > exports.MAX_RANGES)
-        return undefined;
-    let previous = -1;
-    for (const entry of value) {
-        if (!Array.isArray(entry) || entry.length !== 2 || !isInt(entry[0], previous + 1, 65535) || !isInt(entry[1], entry[0], 65535))
-            return undefined;
-        previous = entry[1];
-    }
-    return value;
-}
-function lookupNames(registry) {
+function blockIndex(registry) {
     if (!registry)
-        return undefined;
+        return () => -1;
     const { blocks, max } = registry;
     return state => {
         if (!Number.isInteger(state) || state < blocks[0][0] || state > max)
-            return undefined;
+            return -1;
         let lo = 0, hi = blocks.length - 1;
         while (lo < hi) {
             const mid = (lo + hi + 1) >> 1;
@@ -3893,24 +4062,38 @@ function lookupNames(registry) {
             else
                 hi = mid - 1;
         }
-        return `minecraft:${blocks[lo][1]}`;
+        return lo;
     };
 }
-function lookupInvisible(ranges) {
-    if (!ranges)
+function lookupNames(registry) {
+    if (!registry)
         return undefined;
+    const index = blockIndex(registry);
     return state => {
-        let lo = 0, hi = ranges.length - 1;
-        while (lo <= hi) {
-            const mid = (lo + hi) >> 1;
-            if (state < ranges[mid][0])
-                hi = mid - 1;
-            else if (state > ranges[mid][1])
-                lo = mid + 1;
-            else
-                return true;
-        }
-        return false;
+        const i = index(state);
+        return i < 0 ? undefined : `minecraft:${registry.blocks[i][1]}`;
+    };
+}
+/** Dense per-state lookups for the mesher's hot path. */
+function lookupBlocks(manifest) {
+    const { states, bindings } = manifest;
+    const liquids = new Map();
+    for (const [kind, min, max, still, flow] of manifest.liquids) {
+        for (let state = min; state <= max; state++)
+            liquids.set(state, { kind, level: state - min, still, flow });
+    }
+    const index = blockIndex(manifest.registry);
+    const blocks = new Int32Array(exports.MAX_STATES).fill(-1);
+    if (manifest.registry)
+        for (let state = 0; state <= manifest.registry.max; state++)
+            blocks[state] = index(state);
+    return {
+        blockFor: state => {
+            const id = Number.isInteger(state) && state >= 0 && state < states.length ? states[state] : -1;
+            return id < 0 || liquids.has(state) ? undefined : bindings[id];
+        },
+        liquidFor: state => liquids.get(state),
+        blockIndexFor: state => Number.isInteger(state) && state >= 0 && state < exports.MAX_STATES ? blocks[state] : -1,
     };
 }
 function parseAnimations(value, tiles) {
@@ -3968,44 +4151,6 @@ function parseBreakStages(value, tiles) {
         return undefined;
     return [...value];
 }
-function lookupTiles(manifest) {
-    const { ranges } = manifest;
-    return state => {
-        let lo = 0, hi = ranges.length - 1;
-        while (lo <= hi) {
-            const mid = (lo + hi) >> 1;
-            const range = ranges[mid];
-            if (state < range.min)
-                hi = mid - 1;
-            else if (state > range.max)
-                lo = mid + 1;
-            else
-                return range.faces;
-        }
-        return undefined;
-    };
-}
-function lookupModels(manifest) {
-    const codes = new Uint8Array(65536);
-    for (const { min, max, faces, model } of manifest.ranges) {
-        if (!model || (model !== "mesh" && faces.includes(exports.NO_TILE)))
-            continue;
-        codes.fill(MODELS.indexOf(model) + 1, min, max + 1);
-    }
-    return state => {
-        const code = Number.isInteger(state) && state >= 0 && state < 65536 ? codes[state] : 0;
-        return code ? MODELS[code - 1] : undefined;
-    };
-}
-function lookupVariants(manifest) {
-    const variants = new Uint8Array(65536);
-    for (const { min, max, faces, model, variant } of manifest.ranges) {
-        if (!model || !variant || (model !== "mesh" && faces.includes(exports.NO_TILE)))
-            continue;
-        variants.fill(variant, min, max + 1);
-    }
-    return state => Number.isInteger(state) ? variants[state] ?? 0 : 0;
-}
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 function checkPngHeader(bytes, width, height) {
     if (bytes.length < 24)
@@ -4033,13 +4178,10 @@ async function loadAtlas(deps) {
         image.close?.();
         throw new Error("Atlas image does not match its manifest");
     }
-    return { protocol: manifest.protocol, image, columns: manifest.columns, rows: manifest.rows, breakStages: manifest.breakStages, itemIcons: manifest.itemIcons, itemBlocks: manifest.itemBlocks,
-        animations: manifest.animations, meshes: manifest.meshes, tilesFor: lookupTiles(manifest), modelFor: lookupModels(manifest), variantFor: lookupVariants(manifest),
-        ...registryLookups(manifest) };
-}
-function registryLookups(manifest) {
     const nameFor = lookupNames(manifest.registry);
-    return { nameFor, invisibleFor: lookupInvisible(manifest.invisible), registered: nameFor && (state => nameFor(state) !== undefined) };
+    return { protocol: manifest.protocol, image, columns: manifest.columns, rows: manifest.rows, breakStages: manifest.breakStages,
+        itemIcons: manifest.itemIcons, itemBlocks: manifest.itemBlocks, animations: manifest.animations, ...lookupBlocks(manifest),
+        nameFor, registered: nameFor && (state => nameFor(state) !== undefined) };
 }
   },
   "./liquid.js": (require, exports) => {
@@ -4132,37 +4274,28 @@ function liquidFrameAt(frames, tick) {
   "./terrain.js": (require, exports) => {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.Terrain = exports.CUBE_VERTICES = exports.MAX_MISSING_REPORTS = exports.FACE_SHADE = exports.SHADE_OFFSET = exports.NO_TILE_BYTE = exports.VERTEX_UV_SCALE = exports.VERTEX_POSITION_SCALE = exports.VERTEX_STRIDE = exports.SECTION_VOLUME = exports.SECTION_SIZE = void 0;
+exports.Terrain = exports.CUBE_VERTICES = exports.MAX_MISSING_REPORTS = exports.TRANSLUCENT_MATERIAL = exports.MAX_SECTION_BYTES = exports.SHADE_OFFSET = exports.NO_TILE_BYTE = exports.VERTEX_UV_SCALE = exports.VERTEX_POSITION_SCALE = exports.VERTEX_STRIDE = exports.SECTION_VOLUME = exports.SECTION_SIZE = void 0;
 exports.shadeDarkness = shadeDarkness;
-exports.quadFace = quadFace;
 exports.faceUv = faceUv;
 exports.describeMissingTexture = describeMissingTexture;
 exports.fillCube = fillCube;
 exports.sectionKey = sectionKey;
 exports.cellIndex = cellIndex;
-const block_models_js_1 = require("./block-models.js");
+const atlas_js_1 = require("./atlas.js");
 const liquid_js_1 = require("./liquid.js");
 exports.SECTION_SIZE = 16;
 exports.SECTION_VOLUME = exports.SECTION_SIZE ** 3;
 exports.VERTEX_STRIDE = 16;
-exports.VERTEX_POSITION_SCALE = 32;
+exports.VERTEX_POSITION_SCALE = 1024;
 exports.VERTEX_UV_SCALE = 32;
 exports.NO_TILE_BYTE = 255;
 exports.SHADE_OFFSET = 14;
-// Brightness per face index (+x, -x, +y, -y, +z, -z), the vanilla directional values.
-exports.FACE_SHADE = [0.6, 0.6, 1, 0.5, 0.8, 0.8];
+// A dense section of the largest vanilla model is about 16 MiB; past this the rest of the section is skipped.
+exports.MAX_SECTION_BYTES = 32 * 1024 * 1024;
+exports.TRANSLUCENT_MATERIAL = liquid_js_1.FIRST_LIQUID_MATERIAL + 2 * liquid_js_1.LIQUID_SPRITES.length;
 // Stored as darkness so a disabled vertex attribute (default 0) means unshaded.
 function shadeDarkness(brightness) {
     return Math.round((1 - brightness) * 255);
-}
-function quadFace(corners) {
-    const ux = corners[3] - corners[0], uy = corners[4] - corners[1], uz = corners[5] - corners[2];
-    const vx = corners[6] - corners[0], vy = corners[7] - corners[1], vz = corners[8] - corners[2];
-    const n = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
-    const axis = Math.abs(n[0]) >= Math.abs(n[1]) && Math.abs(n[0]) >= Math.abs(n[2]) ? 0 : Math.abs(n[1]) >= Math.abs(n[2]) ? 1 : 2;
-    if (Math.abs(n[axis]) < 1e-9)
-        return undefined;
-    return axis * 2 + (n[axis] > 0 ? 0 : 1);
 }
 const SECTION_MASK = exports.SECTION_SIZE - 1;
 const faces = [
@@ -4173,16 +4306,9 @@ const faces = [
     { step: [0, 0, 1], corners: [0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1] },
     { step: [0, 0, -1], corners: [0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0] },
 ];
-const paneConnectionBits = [2, 8, 0, 0, 4, 1];
 const triangles = [0, 3, 6, 0, 6, 9];
 const quadOrder = [0, 1, 2, 0, 2, 3];
-const cubeOrder = quadOrder;
-const doubleSidedOrder = [...quadOrder, 0, 2, 1, 0, 3, 2];
-function uprightPlane(x1, z1, x2, z2) {
-    return [x1, 0, z1, x1, 1, z1, x2, 1, z2, x2, 0, z2];
-}
-const cross = [uprightPlane(0, 0, 1, 1), uprightPlane(1, 0, 0, 1)];
-const crossUv = [0, 1, 0, 0, 1, 0, 1, 1];
+const white = [255, 255, 255];
 const palette = [
     [154, 161, 192], [111, 187, 139], [111, 121, 155], [215, 149, 105],
     [97, 191, 199], [238, 203, 134], [187, 143, 191], [202, 103, 114],
@@ -4203,13 +4329,10 @@ function faceUv(face, x, y, z) {
         default: return [1 - x, 1 - y];
     }
 }
-const CUTOUT_MODELS = new Set(["leaves", "cross", "crop", "glass", "fence", "pane", "lantern", "torch", "rail", "composter"]);
 exports.MAX_MISSING_REPORTS = 256;
-function describeMissingTexture({ state, name, reason, faces }) {
-    const detail = reason === "no-atlas-entry" ? "is unresolved in the built atlas" : `has faces ${faces.join(",")} unresolved in the built atlas`;
-    return `Missing block texture: ${name ? `${name} ` : ""}state ${state} ${detail}; drawing a flat color`;
+function describeMissingTexture({ state, name }) {
+    return `Missing block model: ${name ? `${name} ` : ""}state ${state} is unresolved in the built atlas; drawing a flat color`;
 }
-const MAX_CACHED_MODELS = 1024;
 function offset(position, [dx, dy, dz]) {
     return [position[0] + dx, position[1] + dy, position[2] + dz];
 }
@@ -4256,18 +4379,15 @@ function boundaryChanged(previous, next, [dx, dy, dz]) {
     return false;
 }
 class Terrain {
-    quadSource;
     reportMissing;
     sections = new Map();
     dirty = new Map();
     air = new Set();
-    quadCache = new Map();
     textures = null;
     reportedFor = null;
     reportedStates = new Uint8Array(65536);
     reportedUnknown = new Set();
-    constructor(airStateIds, quadSource = block_models_js_1.modelQuads, reportMissing) {
-        this.quadSource = quadSource;
+    constructor(airStateIds, reportMissing) {
         this.reportMissing = reportMissing;
         for (const id of airStateIds) {
             if (!Number.isInteger(id) || id < 0 || id > 65535)
@@ -4307,7 +4427,7 @@ class Terrain {
         };
         for (const face of faces)
             markNeighbor(face.step);
-        if (this.textures?.modelFor) {
+        if (this.textures?.liquidFor) {
             for (let dy = -1; dy <= 1; dy++)
                 for (let dz = -1; dz <= 1; dz++)
                     for (let dx = -1; dx <= 1; dx++) {
@@ -4326,7 +4446,6 @@ class Terrain {
             this.reportedStates.fill(0);
             this.reportedUnknown.clear();
         }
-        this.quadCache.clear();
         this.markAllDirty();
     }
     clear() {
@@ -4337,10 +4456,31 @@ class Terrain {
         for (const [key, { position }] of this.sections)
             this.dirty.set(key, position);
     }
-    takeDirty() {
-        const positions = [...this.dirty.values()];
-        this.dirty.clear();
+    /** Removes and returns up to `limit` dirty sections, nearest to `near` first when given. */
+    takeDirty(limit = Infinity, near) {
+        let entries = [...this.dirty];
+        if (near) {
+            const distance = ([, position]) => position.reduce((sum, value, axis) => sum + (value * exports.SECTION_SIZE + exports.SECTION_SIZE / 2 - near[axis]) ** 2, 0);
+            entries = entries.map(entry => [distance(entry), entry]).sort((a, b) => a[0] - b[0]).map(([, entry]) => entry);
+        }
+        const positions = [];
+        for (const [key, position] of entries) {
+            if (positions.length >= limit)
+                break;
+            positions.push(position);
+            this.dirty.delete(key);
+        }
         return positions;
+    }
+    /** Queues a stored section for meshing again; positions without a section are ignored. */
+    markDirty(position) {
+        const key = sectionKey(position);
+        const section = this.sections.get(key);
+        if (section)
+            this.dirty.set(key, section.position);
+    }
+    hasDirty() {
+        return this.dirty.size > 0;
     }
     stateAt(x, y, z) {
         const section = this.sections.get(sectionKey([x >> 4, y >> 4, z >> 4]));
@@ -4350,74 +4490,58 @@ class Terrain {
         const state = this.stateAt(x, y, z);
         return state !== undefined && !this.air.has(state);
     }
+    /** A whole opaque cube: what can hide a neighbour's face or carry the crack overlay's culling. */
     opaqueAt(x, y, z) {
-        return this.isOpaque(this.stateAt(x, y, z));
+        return this.covers(this.stateAt(x, y, z), 63);
     }
-    isOpaque(state) {
-        return state !== undefined && !this.air.has(state) && this.textures?.modelFor?.(state) === undefined;
+    covers(state, mask) {
+        if (state === undefined || this.air.has(state))
+            return false;
+        const binding = this.textures?.blockFor(state);
+        if (binding)
+            return (binding.opaque & mask) === mask;
+        return !this.textures?.liquidFor?.(state);
     }
-    hides(model, adjacent, face, state, variant) {
+    hides(binding, state, adjacent, face) {
         if (adjacent === undefined || this.air.has(adjacent))
             return false;
-        const adjacentModel = this.textures?.modelFor?.(adjacent);
-        if (adjacentModel === undefined)
+        if (this.covers(adjacent, 1 << (face ^ 1)))
             return true;
-        if (adjacentModel !== model)
+        if (!binding || !(binding.selfCull & (1 << face)))
             return false;
-        if (model !== "pane")
-            return model === "glass" || model === "water" || model === "lava";
-        if (state !== adjacent) {
-            const name = this.textures?.nameFor?.(state);
-            if (name === undefined || name !== this.textures?.nameFor?.(adjacent))
-                return false;
-        }
-        if (face === 2 || face === 3)
+        const other = this.textures?.blockFor(adjacent);
+        if (!other || !(other.selfCull & (1 << (face ^ 1))))
+            return false;
+        if (state === adjacent)
             return true;
-        const adjacentVariant = this.textures?.variantFor?.(adjacent) ?? 0;
-        return Boolean((variant & paneConnectionBits[face]) && (adjacentVariant & paneConnectionBits[face ^ 1]));
+        const block = this.textures?.blockIndexFor?.(state) ?? -1;
+        return block >= 0 && block === this.textures?.blockIndexFor?.(adjacent);
     }
-    quadsFor(model, variant) {
-        if (!Number.isFinite(variant))
-            return this.quadSource(model, 0);
-        const key = `${model}:${variant}`;
-        let quads = this.quadCache.get(key);
-        if (!quads) {
-            quads = this.quadSource(model, variant);
-            if (this.quadCache.size >= MAX_CACHED_MODELS)
-                this.quadCache.clear();
-            this.quadCache.set(key, quads);
-        }
-        return quads;
-    }
-    noteMissing(state, face) {
+    noteMissing(state) {
         const { textures } = this;
-        if (!textures || !this.reportMissing || textures.invisibleFor?.(state))
+        if (!textures || !this.reportMissing)
             return;
-        const tiles = textures.tilesFor(state);
-        const reason = tiles ? "face-without-tile" : "no-atlas-entry";
-        const bit = reason === "no-atlas-entry" ? 1 : 2;
         if (Number.isInteger(state) && state >= 0 && state < 65536 && textures.registered?.(state) !== false) {
-            if (this.reportedStates[state] & bit)
+            if (this.reportedStates[state])
                 return;
-            this.reportedStates[state] |= bit;
+            this.reportedStates[state] = 1;
         }
         else {
-            const key = `${state}:${reason}`;
-            if (this.reportedUnknown.has(key) || this.reportedUnknown.size > exports.MAX_MISSING_REPORTS)
+            if (this.reportedUnknown.has(state) || this.reportedUnknown.size > exports.MAX_MISSING_REPORTS)
                 return;
-            this.reportedUnknown.add(key);
+            this.reportedUnknown.add(state);
             if (this.reportedUnknown.size > exports.MAX_MISSING_REPORTS) {
-                console.warn(`Missing block textures: more than ${exports.MAX_MISSING_REPORTS} unregistered state IDs; further reports suppressed`);
+                console.warn(`Missing block models: more than ${exports.MAX_MISSING_REPORTS} unregistered state IDs; further reports suppressed`);
                 return;
             }
         }
-        const faces = tiles ? tiles.flatMap((tile, f) => tile < 0 ? [f] : []) : [];
-        this.reportMissing({ state, name: textures.nameFor?.(state), reason, faces: faces.length ? faces : [face] });
+        this.reportMissing({ state, name: textures.nameFor?.(state) });
     }
     hasSection(key) {
         return this.sections.has(key);
     }
-    mesh(position, waterOnly = false) {
+    /** Opaque and cutout geometry, or with `translucent` the blended pass: water and translucent faces. */
+    mesh(position, translucent = false) {
         const section = this.sections.get(sectionKey(position));
         if (!section)
             return null;
@@ -4426,8 +4550,9 @@ class Terrain {
         let bytes = new Uint8Array(1024 * exports.VERTEX_STRIDE);
         let view = new DataView(bytes.buffer);
         let length = 0;
-        const columns = this.textures?.columns ?? 1;
-        let current = -1;
+        let truncated = false;
+        const textures = this.textures;
+        const columns = textures?.columns ?? 1;
         const adjacentAt = (x, y, z, f) => {
             const [dx, dy, dz] = faces[f].step;
             const nx = x + dx, ny = y + dy, nz = z + dz;
@@ -4447,19 +4572,21 @@ class Terrain {
             }
             return liquidNeighbors.get(key)?.[cellIndex(x & SECTION_MASK, y & SECTION_MASK, z & SECTION_MASK)];
         };
-        const emit = (x, y, z, corners, uv, order, color, tile, material, face, shadeFace) => {
-            if (length + order.length * exports.VERTEX_STRIDE > bytes.length) {
-                const larger = new Uint8Array(bytes.length * 2);
+        const emit = (x, y, z, corners, uv, color, tile, material, face, brightness) => {
+            if (length + quadOrder.length * exports.VERTEX_STRIDE > exports.MAX_SECTION_BYTES) {
+                truncated = true;
+                return;
+            }
+            if (length + quadOrder.length * exports.VERTEX_STRIDE > bytes.length) {
+                const larger = new Uint8Array(Math.min(bytes.length * 2, exports.MAX_SECTION_BYTES));
                 larger.set(bytes);
                 bytes = larger;
                 view = new DataView(bytes.buffer);
             }
-            if (tile < 0)
-                this.noteMissing(current, face);
             const tileX = tile < 0 ? exports.NO_TILE_BYTE : tile % columns;
             const tileY = tile < 0 ? exports.NO_TILE_BYTE : Math.floor(tile / columns);
-            const darkness = shadeFace === null ? 0 : shadeDarkness(exports.FACE_SHADE[shadeFace]);
-            for (const index of order) {
+            const darkness = shadeDarkness(brightness);
+            for (const index of quadOrder) {
                 const cx = corners[index * 3], cy = corners[index * 3 + 1], cz = corners[index * 3 + 2];
                 view.setInt16(length, Math.round((x + cx) * exports.VERTEX_POSITION_SCALE), true);
                 view.setInt16(length + 2, Math.round((y + cy) * exports.VERTEX_POSITION_SCALE), true);
@@ -4467,7 +4594,8 @@ class Terrain {
                 bytes[length + 6] = color[0];
                 bytes[length + 7] = color[1];
                 bytes[length + 8] = color[2];
-                const [u, v] = uv ? [uv[index * 2], uv[index * 2 + 1]] : faceUv(face, cx, cy, cz);
+                const u = uv ? uv[index * 2] : faceUv(face, cx, cy, cz)[0];
+                const v = uv ? uv[index * 2 + 1] : faceUv(face, cx, cy, cz)[1];
                 bytes[length + 9] = Math.round(u * exports.VERTEX_UV_SCALE);
                 bytes[length + 10] = Math.round(v * exports.VERTEX_UV_SCALE);
                 bytes[length + 11] = tileX;
@@ -4484,72 +4612,78 @@ class Terrain {
                     const state = states[cellIndex(x, y, z)];
                     if (this.air.has(state))
                         continue;
-                    current = state;
-                    const model = this.textures?.modelFor?.(state);
-                    if ((model === "water") !== waterOnly)
-                        continue;
-                    const tiles = this.textures?.tilesFor(state);
-                    const variant = this.textures?.variantFor?.(state) ?? 0;
-                    const mesh = model === "mesh" ? this.textures?.meshes?.[variant] : undefined;
-                    const material = Number(mesh?.cutout || (model !== undefined && CUTOUT_MODELS.has(model)));
-                    if (model === "water" || model === "lava") {
-                        const coveredTop = this.isOpaque(adjacentAt(x, y, z, 2));
-                        const visible = faces.map((_, f) => !this.hides(model, adjacentAt(x, y, z, f), f, state, variant));
-                        if (!coveredTop && !visible.some(Boolean))
+                    const liquid = textures?.liquidFor?.(state);
+                    if (liquid) {
+                        if ((liquid.kind === "water") !== translucent)
                             continue;
-                        const { heights, flowUv } = (0, liquid_js_1.liquidSurface)(variant, (dx, dy, dz) => {
-                            const nearby = liquidStateAt(x + dx, y + dy, z + dz);
-                            if (nearby === undefined || this.air.has(nearby))
-                                return liquid_js_1.EMPTY;
-                            return this.textures?.modelFor?.(nearby) === model ? (this.textures.variantFor?.(nearby) ?? 0) + 1 : liquid_js_1.BLOCKED;
-                        });
-                        if (coveredTop && heights.some(height => height < 1))
-                            visible[2] = true;
-                        const color = stateColor(state);
-                        for (let f = 0; f < faces.length; f++) {
-                            if (!visible[f])
+                        this.meshLiquid(liquid, state, x, y, z, adjacentAt, liquidStateAt, emit);
+                        continue;
+                    }
+                    const binding = textures?.blockFor(state);
+                    if (binding) {
+                        const { quads, layers, tiles } = binding;
+                        for (let q = 0; q < quads.length; q++) {
+                            const quad = quads[q];
+                            const layer = layers[quad.slot];
+                            if ((layer === atlas_js_1.LAYER_TRANSLUCENT) !== translucent)
                                 continue;
-                            const rotated = f === 2 && flowUv !== undefined;
-                            const flowing = rotated || (f !== 2 && f !== 3);
-                            const corners = faces[f].corners.map((value, i, coords) => {
-                                if (i % 3 !== 1 || value === 0)
-                                    return value;
-                                const cx = coords[i - 1], cz = coords[i + 1];
-                                return heights[cx === 0 ? cz : 3 - cz];
-                            });
-                            const tile = tiles?.[rotated ? 0 : f] ?? -1;
-                            emit(x, y, z, corners, rotated ? flowUv : undefined, quadOrder, color, tile, (0, liquid_js_1.liquidMaterial)(model, flowing, rotated), f, f);
-                        }
-                        continue;
-                    }
-                    if (model === "cross") {
-                        const color = stateColor(state);
-                        for (const corners of cross) {
-                            emit(x, y, z, corners, crossUv, doubleSidedOrder, color, tiles?.[0] ?? -1, material, 0, null);
-                        }
-                        continue;
-                    }
-                    if (model !== undefined && model !== "leaves" && model !== "glass" && (model !== "mesh" || mesh)) {
-                        const color = stateColor(state);
-                        for (const quad of mesh?.quads ?? this.quadsFor(model, variant)) {
-                            const { boundary } = quad;
-                            if (boundary !== undefined && this.hides(model, adjacentAt(x, y, z, boundary), boundary, state, variant))
+                            if (quad.cull >= 0 && this.hides(binding, state, adjacentAt(x, y, z, quad.cull), quad.cull))
                                 continue;
-                            emit(x, y, z, quad.corners, quad.uv, quad.doubleSided ? doubleSidedOrder : quadOrder, color, tiles?.[quad.face] ?? -1, material, quad.face, quad.doubleSided ? null : quadFace(quad.corners) ?? null);
+                            const material = layer === atlas_js_1.LAYER_CUTOUT ? 1 : layer === atlas_js_1.LAYER_TRANSLUCENT ? exports.TRANSLUCENT_MATERIAL : 0;
+                            emit(x, y, z, quad.corners, quad.uv, quad.tinted && binding.tint ? binding.tint : white, tiles[quad.slot], material, 0, quad.brightness);
                         }
                         continue;
                     }
+                    if (translucent)
+                        continue;
                     let color;
                     for (let f = 0; f < faces.length; f++) {
-                        if (this.hides(model, adjacentAt(x, y, z, f), f, state, variant))
+                        if (this.hides(undefined, state, adjacentAt(x, y, z, f), f))
                             continue;
-                        color ??= stateColor(state);
-                        emit(x, y, z, faces[f].corners, undefined, cubeOrder, color, tiles?.[f] ?? -1, material, f, f);
+                        if (!color) {
+                            color = stateColor(state);
+                            this.noteMissing(state);
+                        }
+                        emit(x, y, z, faces[f].corners, undefined, color, -1, 0, f, atlas_js_1.FACE_SHADE[f]);
                     }
                 }
             }
         }
+        if (truncated)
+            console.warn(`Section ${position.join(",")} exceeds ${exports.MAX_SECTION_BYTES >> 20} MiB of terrain vertices; skipped the rest`);
         return length ? bytes.subarray(0, length) : null;
+    }
+    meshLiquid(liquid, state, x, y, z, adjacentAt, liquidStateAt, emit) {
+        const sameLiquid = (other) => other !== undefined && this.textures?.liquidFor?.(other)?.kind === liquid.kind;
+        const coveredTop = this.covers(adjacentAt(x, y, z, 2), 1 << 3);
+        const visible = faces.map((_, f) => {
+            const adjacent = adjacentAt(x, y, z, f);
+            return !sameLiquid(adjacent) && !this.covers(adjacent, 1 << (f ^ 1));
+        });
+        if (!coveredTop && !visible.some(Boolean))
+            return;
+        const { heights, flowUv } = (0, liquid_js_1.liquidSurface)(liquid.level, (dx, dy, dz) => {
+            const nearby = liquidStateAt(x + dx, y + dy, z + dz);
+            if (nearby === undefined || this.air.has(nearby))
+                return liquid_js_1.EMPTY;
+            const other = this.textures?.liquidFor?.(nearby);
+            return other?.kind === liquid.kind ? other.level + 1 : liquid_js_1.BLOCKED;
+        });
+        if (coveredTop && heights.some(height => height < 1))
+            visible[2] = true;
+        for (let f = 0; f < faces.length; f++) {
+            if (!visible[f])
+                continue;
+            const rotated = f === 2 && flowUv !== undefined;
+            const flowing = rotated || (f !== 2 && f !== 3);
+            const corners = faces[f].corners.map((value, i, coords) => {
+                if (i % 3 !== 1 || value === 0)
+                    return value;
+                const cx = coords[i - 1], cz = coords[i + 1];
+                return heights[cx === 0 ? cz : 3 - cz];
+            });
+            emit(x, y, z, corners, rotated ? flowUv : undefined, white, flowing ? liquid.flow : liquid.still, (0, liquid_js_1.liquidMaterial)(liquid.kind, flowing, rotated), f, atlas_js_1.FACE_SHADE[f]);
+        }
     }
 }
 exports.Terrain = Terrain;
@@ -6115,193 +6249,6 @@ function formatDebug(view) {
         right.push("", "Targeted Block: none");
     }
     return { left, right };
-}
-  },
-  "./block-models.js": (require, exports) => {
-"use strict";
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.modelQuads = modelQuads;
-const directions = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
-const clockwise = [4, 5, 2, 3, 1, 0];
-function projectedUv(face, [x, y, z]) {
-    switch (face) {
-        case 0: return [16 - z, 16 - y];
-        case 1: return [z, 16 - y];
-        case 2: return [x, z];
-        case 3: return [x, 16 - z];
-        case 4: return [x, 16 - y];
-        default: return [16 - x, 16 - y];
-    }
-}
-function plane(face, [x, y, z], [X, Y, Z], rect, tile = face) {
-    const faceCorners = [
-        [[X, Y, Z], [X, y, Z], [X, y, z], [X, Y, z]],
-        [[x, Y, z], [x, y, z], [x, y, Z], [x, Y, Z]],
-        [[x, Y, z], [x, Y, Z], [X, Y, Z], [X, Y, z]],
-        [[x, y, Z], [x, y, z], [X, y, z], [X, y, Z]],
-        [[x, Y, Z], [x, y, Z], [X, y, Z], [X, Y, Z]],
-        [[X, Y, z], [X, y, z], [x, y, z], [x, Y, z]],
-    ];
-    const corners = faceCorners[face];
-    const uv = rect ? [rect[0], rect[1], rect[0], rect[3], rect[2], rect[3], rect[2], rect[1]]
-        : corners.flatMap(point => projectedUv(face, point));
-    const axis = face >> 1;
-    const boundary = corners[0][axis] === (face % 2 ? 0 : 16) ? face : undefined;
-    return { corners: corners.flat().map(value => value / 16), uv: uv.map(value => value / 16), face: tile, boundary };
-}
-function rotate(quad, turns) {
-    for (let turn = 0; turn < turns; turn++) {
-        const corners = [...quad.corners];
-        for (let i = 0; i < corners.length; i += 3) {
-            [corners[i], corners[i + 2]] = [1 - corners[i + 2], corners[i]];
-        }
-        const boundary = quad.boundary === undefined ? undefined : clockwise[quad.boundary];
-        quad = { ...quad, corners, face: clockwise[quad.face], boundary };
-    }
-    return quad;
-}
-function crop() {
-    const result = [];
-    const forward = [0, 0, 15, 16];
-    const reverse = [15, 0, 0, 16];
-    for (const at of [3, 13, 8]) {
-        result.push(plane(1, [at, -1, 0.5], [at, 15, 15.5], at === 3 ? forward : reverse));
-        result.push(plane(0, [at, -1, 0.5], [at, 15, 15.5], at === 3 ? reverse : forward));
-    }
-    for (const at of [3, 13, 8]) {
-        result.push(plane(5, [0.5, -1, at], [15.5, 15, at], at === 3 ? forward : reverse));
-        result.push(plane(4, [0.5, -1, at], [15.5, 15, at], at === 3 ? reverse : forward));
-    }
-    return result;
-}
-function fence(connections) {
-    const result = directions.map((_, face) => plane(face, [6, 0, 6], [10, 16, 10], face === 2 || face === 3 ? [4, 0, 8, 4] : [0, 0, 4, 16]));
-    for (let turn = 0; turn < 4; turn++) {
-        if ((connections & (1 << turn)) === 0)
-            continue;
-        for (const [y, v, u] of [[12, 0, 4], [6, 3, 6]]) {
-            const from = [7, y, 0], to = [9, y + 3, 6];
-            const northSlat = [
-                plane(0, from, to, [14, v, 8, v + 3]), plane(1, from, to, [8, v, 14, v + 3]),
-                plane(2, from, to, [u, 4, u + 2, 10]), plane(3, from, to, [u, 10, u + 2, 4]),
-                plane(5, from, to, [14, v, 16, v + 3]),
-            ];
-            result.push(...northSlat.map(quad => rotate(quad, turn)));
-        }
-    }
-    return result;
-}
-function pane(connections) {
-    const result = [plane(2, [7, 0, 7], [9, 16, 9], [7, 7, 9, 9]), plane(3, [7, 0, 7], [9, 16, 9], [7, 7, 9, 9])];
-    const post = [7, 0, 7], postEnd = [9, 16, 9];
-    for (let turn = 0; turn < 4; turn++) {
-        const alt = turn >= 2;
-        const turns = turn % 2;
-        const quads = [];
-        if (connections & (1 << turn)) {
-            const [from, to] = alt ? [[7, 0, 9], [9, 16, 16]] : [[7, 0, 0], [9, 16, 7]];
-            quads.push(plane(2, from, to, [7, 0, 9, 7]), plane(3, from, to, [7, 0, 9, 7]), plane(alt ? 4 : 5, from, to, [7, 0, 9, 16], 2), plane(1, from, to, alt ? [7, 0, 0, 16] : [16, 0, 9, 16]), plane(0, from, to, alt ? [0, 0, 7, 16] : [9, 0, 16, 16]));
-            result.push(...quads.map(quad => rotate(quad, turns)));
-        }
-        else {
-            const uv = turn === 1 || turn === 2 ? [7, 0, 9, 16] : [9, 0, 7, 16];
-            result.push(rotate(plane(5, post, postEnd, uv), turn));
-        }
-    }
-    return result;
-}
-function composter(level) {
-    const fill = level === 0 ? 2 : Math.min(2 * level + 1, 15);
-    return [
-        plane(0, [0, 0, 0], [16, 16, 16]), plane(1, [0, 0, 0], [16, 16, 16], undefined, 0),
-        plane(4, [0, 0, 0], [16, 16, 16]), plane(5, [0, 0, 0], [16, 16, 16]),
-        plane(3, [0, 0, 0], [16, 16, 16]),
-        plane(2, [0, 0, 0], [2, 16, 16]), plane(2, [14, 0, 0], [16, 16, 16]),
-        plane(2, [2, 0, 0], [14, 16, 2]), plane(2, [2, 0, 14], [14, 16, 16]),
-        plane(0, [2, fill, 2], [2, 16, 14]), plane(1, [14, fill, 2], [14, 16, 14], undefined, 0),
-        plane(4, [2, fill, 2], [14, 16, 2]), plane(5, [2, fill, 14], [14, 16, 14]),
-        plane(2, [2, fill, 2], [14, fill, 14], undefined, level === 0 ? 3 : 1),
-    ];
-}
-function lantern(hanging) {
-    const result = directions.map((_, face) => plane(face, [5, hanging, 5], [11, 7 + hanging, 11], face === 2 || face === 3 ? [0, 9, 6, 15] : [0, 2, 6, 9]));
-    const cap = [0, 1, 2, 4, 5].map(face => plane(face, [6, 7 + hanging, 6], [10, 9 + hanging, 10], face === 2 ? [1, 10, 5, 14] : [1, 0, 5, 2]));
-    const a0 = hanging ? 11 : 9, a1 = hanging ? 15 : 11;
-    const b0 = hanging ? 10 : 9, b1 = hanging ? 16 : 11;
-    const aV = hanging ? 5 : 3, bV = hanging ? 6 : 10;
-    const handle = [
-        plane(4, [6.5, a0, 8], [9.5, a1, 8], [11, 1, 14, aV]),
-        plane(5, [6.5, a0, 8], [9.5, a1, 8], [14, 1, 11, aV]),
-        plane(0, [8, b0, 6.5], [8, b1, 9.5], [11, bV, 14, 12]),
-        plane(1, [8, b0, 6.5], [8, b1, 9.5], [14, bV, 11, 12]),
-    ].map(quad => {
-        const corners = [...quad.corners];
-        for (let i = 0; i < corners.length; i += 3) {
-            const x = Math.sign(corners[i] - 0.5), z = Math.sign(corners[i + 2] - 0.5);
-            corners[i] = (8 + x + z) / 16;
-            corners[i + 2] = (8 - x + z) / 16;
-        }
-        return { ...quad, corners };
-    });
-    return [...result, ...cap, ...handle];
-}
-function torch() {
-    return directions.map((_, face) => plane(face, [7, 0, 7], [9, 10, 9], face === 2 ? [7, 6, 9, 8] : face === 3 ? [7, 13, 9, 15] : [7, 6, 9, 16]));
-}
-const railTurns = [0, 1, 1, 3, 0, 2, 0, 1, 2, 3];
-function rail(shape) {
-    const base = plane(2, [0, 0.5, 0], [16, 0.5, 16]);
-    const corners = [...base.corners];
-    if (shape >= 2 && shape <= 5) {
-        for (let i = 0; i < corners.length; i += 3)
-            corners[i + 1] += 1 - corners[i + 2];
-    }
-    return [rotate({ ...base, corners, doubleSided: true }, railTurns[shape])];
-}
-function stairs(variant) {
-    const facing = variant % 4, slabY = (variant >> 2) % 2, shape = variant >> 3;
-    const occupied = (x, y, z) => {
-        if (x < 0 || x > 1 || y < 0 || y > 1 || z < 0 || z > 1)
-            return false;
-        if (y === slabY)
-            return true;
-        const forward = [z === 0, z === 1, x === 0, x === 1][facing];
-        const left = [x === 0, x === 1, z === 1, z === 0][facing];
-        switch (shape) {
-            case 1: return forward || left;
-            case 2: return forward || !left;
-            case 3: return forward && left;
-            case 4: return forward && !left;
-            default: return forward;
-        }
-    };
-    const result = [];
-    for (let x = 0; x < 2; x++)
-        for (let y = 0; y < 2; y++)
-            for (let z = 0; z < 2; z++) {
-                if (!occupied(x, y, z))
-                    continue;
-                directions.forEach(([dx, dy, dz], face) => {
-                    if (!occupied(x + dx, y + dy, z + dz)) {
-                        result.push(plane(face, [8 * x, 8 * y, 8 * z], [8 * (x + 1), 8 * (y + 1), 8 * (z + 1)]));
-                    }
-                });
-            }
-    return result;
-}
-const models = new Map([
-    ["crop", [crop()]],
-    ["fence", Array.from({ length: 16 }, (_, i) => fence(i))],
-    ["pane", Array.from({ length: 16 }, (_, i) => pane(i))],
-    ["composter", Array.from({ length: 9 }, (_, i) => composter(i))],
-    ["lantern", [lantern(0), lantern(1)]],
-    ["torch", [torch()]],
-    ["rail", railTurns.map((_, i) => rail(i))],
-    ["stairs", Array.from({ length: 40 }, (_, i) => stairs(i))],
-]);
-const empty = [];
-function modelQuads(model, variant) {
-    return Number.isInteger(variant) ? models.get(model)?.[variant] ?? empty : empty;
 }
   },
   "./entity-state.js": (require, exports) => {

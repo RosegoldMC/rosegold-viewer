@@ -9,6 +9,7 @@ module RosegoldViewer
       brewing_stand anvil enchanting_table villager)
 
     private MAX_PNG_BYTES   = 16 * 1024 * 1024
+    private MAX_ATLAS_BYTES = 4 * 1024 * 1024
     private MAX_GUI_BYTES   = 1 * 1024 * 1024
     private MAX_JSON_BYTES  = 4 * 1024 * 1024
     private MAX_TOTAL_BYTES = 40 * 1024 * 1024
@@ -20,7 +21,7 @@ module RosegoldViewer
 
     private ENTRIES = begin
       entries = {
-        "atlas.png"     => Entry.new("atlas.png", MAX_PNG_BYTES, false),
+        "atlas.png"     => Entry.new("atlas.png", MAX_ATLAS_BYTES, false),
         "atlas.json"    => Entry.new("atlas.json", MAX_JSON_BYTES, true),
         "entities.png"  => Entry.new("entities.png", MAX_PNG_BYTES, false),
         "entities.json" => Entry.new("entities.json", MAX_JSON_BYTES, true),

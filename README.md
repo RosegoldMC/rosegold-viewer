@@ -34,7 +34,7 @@ Add the shard to your bot's `shard.yml`:
 dependencies:
   rosegold-viewer:
     github: RosegoldMC/rosegold-viewer
-    version: ~> 0.5.0
+    version: ~> 0.6.0
 ```
 
 After `shards install`, require Rosegold first (`rosegold/26.1`, `rosegold/26.3`, or `rosegold`). If you already have a `bot`, call `viewer = RosegoldViewer.mount(bot)` and then `viewer.enable` when you want to attach. For a reconnecting script, keep one host outside `Bot.run` and bind each new session to it:

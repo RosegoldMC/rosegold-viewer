@@ -155,7 +155,7 @@ module PackBuilder::Terrain
         next true if base.ends_with?("_pane_top")
         lo, hi = image.alpha_extrema
         lo < 255 && hi > 0
-      when "leaves", "crop", "cross", "rail", "lantern"
+      when "leaves", "crop", "cross", "rail", "lantern", "bars"
         cutout(image)
       else
         true

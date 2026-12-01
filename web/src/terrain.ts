@@ -75,7 +75,7 @@ export function faceUv(face: number, x: number, y: number, z: number): readonly 
 
 export type TerrainModel = BlockModel;
 
-const CUTOUT_MODELS: ReadonlySet<TerrainModel> = new Set(["leaves", "cross", "crop", "glass", "fence", "pane", "lantern", "torch", "rail", "composter"]);
+const CUTOUT_MODELS: ReadonlySet<TerrainModel> = new Set(["leaves", "cross", "crop", "glass", "fence", "pane", "bars", "lantern", "torch", "rail", "composter"]);
 
 export interface TileSource {
   readonly columns: number;
@@ -268,7 +268,7 @@ export class Terrain {
     const adjacentModel = this.textures?.modelFor?.(adjacent);
     if (adjacentModel === undefined) return true;
     if (adjacentModel !== model) return false;
-    if (model !== "pane") return model === "glass" || model === "water" || model === "lava";
+    if (model !== "pane" && model !== "bars") return model === "glass" || model === "water" || model === "lava";
     if (state !== adjacent) {
       const name = this.textures?.nameFor?.(state);
       if (name === undefined || name !== this.textures?.nameFor?.(adjacent)) return false;

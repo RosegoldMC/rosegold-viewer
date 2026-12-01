@@ -11,6 +11,7 @@ export const VERTEX_POSITION_SCALE = 32;
 export const VERTEX_UV_SCALE = 32;
 export const NO_TILE_BYTE = 255;
 export const SHADE_OFFSET = 14;
+export const MARK_OFFSET = 15;
 
 // Brightness per face index (+x, -x, +y, -y, +z, -z), the vanilla directional values.
 export const FACE_SHADE = [0.6, 0.6, 1, 0.5, 0.8, 0.8] as const;
@@ -162,6 +163,7 @@ function boundaryChanged(previous: Uint16Array, next: Uint16Array, [dx, dy, dz]:
 export class Terrain {
   private readonly sections = new Map<string, { position: SectionPosition; states: Uint16Array }>();
   private readonly dirty = new Map<string, SectionPosition>();
+  private readonly marks = new Map<string, Uint8Array>();
   private readonly air = new Set<number>();
   private readonly quadCache = new Map<string, readonly ModelQuad[]>();
   private textures: TileSource | null = null;
@@ -230,9 +232,21 @@ export class Terrain {
     this.markAllDirty();
   }
 
+  // Nonzero cells are meshed with that value in the vertex mark byte; null clears the section's marks.
+  setMarks(position: SectionPosition, marks: Uint8Array | null): void {
+    const key = sectionKey(position);
+    const previous = this.marks.get(key);
+    if (marks === null ? !previous : previous && marks.every((mark, i) => mark === previous[i])) return;
+    if (marks === null) this.marks.delete(key);
+    else this.marks.set(key, marks.slice());
+    const section = this.sections.get(key);
+    if (section) this.dirty.set(key, section.position);
+  }
+
   clear(): void {
     this.sections.clear();
     this.dirty.clear();
+    this.marks.clear();
   }
 
   markAllDirty(): void {
@@ -316,10 +330,16 @@ export class Terrain {
     return this.sections.has(key);
   }
 
+  statesAt(key: string): Uint16Array | undefined {
+    return this.sections.get(key)?.states;
+  }
+
   mesh(position: SectionPosition, waterOnly = false): Uint8Array | null {
     const section = this.sections.get(sectionKey(position));
     if (!section) return null;
     const { states } = section;
+    const marks = this.marks.get(sectionKey(position));
+    let mark = 0;
     const neighbors = faces.map(face => this.sections.get(sectionKey(offset(position, face.step)))?.states);
     let bytes = new Uint8Array(1024 * VERTEX_STRIDE);
     let view = new DataView(bytes.buffer);
@@ -377,7 +397,7 @@ export class Terrain {
         bytes[length + 12] = tileY;
         bytes[length + 13] = material;
         bytes[length + 14] = darkness;
-        bytes[length + 15] = 0;
+        bytes[length + MARK_OFFSET] = mark;
         length += VERTEX_STRIDE;
       }
     };
@@ -388,6 +408,7 @@ export class Terrain {
           const state = states[cellIndex(x, y, z)];
           if (this.air.has(state)) continue;
           current = state;
+          mark = marks?.[cellIndex(x, y, z)] ?? 0;
           const model = this.textures?.modelFor?.(state);
           if ((model === "water") !== waterOnly) continue;
           const tiles = this.textures?.tilesFor(state);

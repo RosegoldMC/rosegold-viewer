@@ -47,3 +47,17 @@ test("intervention marker changes independently of pilot paths and break overlay
   terrain.apply({ ...frame, epoch: 2, air: [0] });
   assert.deepEqual(draws.at(-1), []);
 });
+
+test("forwards ghost sections to the renderer once terrain metadata exists", () => {
+  const ghosts = [];
+  const terrain = new ViewerTerrain(() => ({
+    setPaths() {},
+    setGhosts(position, cells) { ghosts.push([position, cells]); },
+    clear() {},
+  }));
+  const frame = { epoch: 1, seq: 1, status: "ready", protocol: 777, yaw: 0 };
+  const cells = new Uint16Array(4096).fill(0xFFFF);
+  assert.throws(() => terrain.apply({ ...frame, ghosts: [{ position: [0, 0, 0], cells }] }), /Missing terrain metadata/);
+  terrain.apply({ ...frame, seq: 2, air: [0], ghosts: [{ position: [0, 0, 0], cells }, { position: [9, 0, 9], cells: null }] });
+  assert.deepEqual(ghosts, [[[0, 0, 0], cells], [[9, 0, 9], null]]);
+});

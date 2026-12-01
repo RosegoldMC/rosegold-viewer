@@ -96,6 +96,33 @@ module RosegoldViewer
       @feed.clear_path(name)
     end
 
+    # Shows a schematic as translucent ghost blocks, replacing any earlier ghosts. Each entry pairs a
+    # block position with a block state such as "oak_stairs[facing=north,half=bottom]"; an omitted
+    # property is false for a boolean and its first listed value otherwise. Air removes the cell.
+    # Ghosts are display-only and last until `#clear_ghosts`, a respawn, or the end of the PLAY session.
+    # Returns how many entries were skipped for an unknown block state, or nil, changing nothing, if
+    # the bot is not ready or the ghosts cover more than 32,768 blocks or 512 chunk sections.
+    def draw_ghosts(blocks : Enumerable({Rosegold::Vec3i, String})) : Int32?
+      @feed.draw_ghosts(blocks)
+    end
+
+    # Draws ghosts from pairs whose state is any value whose `to_s` is a block state string,
+    # placed relative to *origin*.
+    def draw_ghosts(blocks : Enumerable({Rosegold::Vec3i, T}), *, origin : Rosegold::Vec3i) : Int32? forall T
+      @feed.draw_ghosts(GhostPlacement.new(blocks, origin))
+    end
+
+    # Draws ghosts from a schematic-like *source* that yields `|position, state|` from `each_block`,
+    # placed relative to *origin*. The state's `to_s` must be a block state string.
+    def draw_ghosts(source, *, origin : Rosegold::Vec3i = Rosegold::Vec3i::ORIGIN) : Int32?
+      @feed.draw_ghosts(GhostPlacement.new(source, origin))
+    end
+
+    # Removes every ghost block.
+    def clear_ghosts : Nil
+      @feed.clear_ghosts
+    end
+
     def enable : Pairing?
       if current = @generation
         return current.pairing if @transport.active?
@@ -121,6 +148,7 @@ module RosegoldViewer
 
     def disable : Nil
       @feed.clear_paths
+      @feed.clear_ghosts
     ensure
       stop
     end

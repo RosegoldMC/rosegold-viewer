@@ -2,6 +2,7 @@ require "json"
 require "./chat"
 require "./debug"
 require "./entities"
+require "./ghosts"
 require "./hud"
 require "./manual_controller"
 require "./paths"
@@ -14,6 +15,9 @@ module RosegoldViewer
     private RADIUS            = 2
     private INTERVAL          = 50.milliseconds
     private DEBUG_INTERVAL    = 250.milliseconds
+    private GHOST_FIELD       = 16
+    private GHOST_ENTRY       = 48
+    private GHOST_UPDATES     = 64
 
     private alias Position = Tuple(Int32, Int32, Int32)
     private alias Vector = Tuple(Float64, Float64, Float64)
@@ -44,6 +48,11 @@ module RosegoldViewer
     @protocol : UInt32 = Rosegold::Client::LATEST_PROTOCOL
     @paths = Paths.new
     @sent_paths : Paths::Snapshot?
+    @ghosts = Ghosts.new
+    @ghost_version : UInt32?
+    @ghost_queue = Deque(Position).new
+    @ghost_turn = false
+    @sent_ghosts = Hash(Position, Ghosts::Section).new
     @hud = Hud.new(Rosegold::Client::LATEST_PROTOCOL)
     @sent_hud : Hud::Snapshot?
     @chat = ChatHistory.new
@@ -72,6 +81,7 @@ module RosegoldViewer
       @world = nil
       @control.bind(bot)
       @paths.bind(bot)
+      @ghosts.bind(bot)
       @bot = bot
       reset
       subscribe(bot) if @attached
@@ -97,6 +107,14 @@ module RosegoldViewer
 
     def clear_paths : Nil
       @paths.clear
+    end
+
+    def draw_ghosts(blocks : Enumerable({Rosegold::Vec3i, String})) : Int32?
+      @ghosts.draw(blocks)
+    end
+
+    def clear_ghosts : Nil
+      @ghosts.clear
     end
 
     def attach(lease_valid : Proc(Bool)? = nil) : Nil
@@ -134,6 +152,10 @@ module RosegoldViewer
       @status = nil
       @sent_pose = nil
       @sent_paths = nil
+      @ghost_version = nil
+      @ghost_queue.clear
+      @ghost_turn = false
+      @sent_ghosts = Hash(Position, Ghosts::Section).new
       @sent_hud = nil
       @sent_chat_epoch = nil
       @sent_entities = nil
@@ -153,6 +175,7 @@ module RosegoldViewer
     def pull(epoch : UInt32, seq : UInt32, input : Input? = nil, lease_deadline : Time::Instant? = nil, debug : Bool = false) : Bytes?
       return unless @attached
       @paths.synchronize
+      @ghosts.synchronize
       bot = @bot
       client = bot.try &.client
       synchronize_connection(client.try &.connection?)
@@ -182,6 +205,7 @@ module RosegoldViewer
 
       paths = @paths.snapshot
       changed_paths = paths unless paths == @sent_paths
+      queue_ghosts(pose.center) unless @ghosts.version == @ghost_version
       hud = @hud.sample(bot)
       changed_hud = hud unless hud == @sent_hud
       entities = @entities.sample(world, pose.eye, client.player.entity_id)
@@ -190,8 +214,9 @@ module RosegoldViewer
       control = @control.snapshot
       changed_control = control != @sent_control
       chat = @chat.since(@sent_chat_epoch, @sent_chat_id)
-      position = next_position(world)
-      return unless position || @status != "ready" || @sent_pose != pose || changed_paths || changed_hud || changed_debug || changed_control || changed_entities || chat
+      position = next_position(world) unless @ghost_turn
+      @ghost_turn = false
+      return unless position || @status != "ready" || @sent_pose != pose || changed_paths || changed_hud || changed_debug || changed_control || changed_entities || chat || !@ghost_queue.empty?
       @sent_pose = pose
       @sent_paths = paths
       @sent_hud = hud
@@ -583,6 +608,37 @@ module RosegoldViewer
       {"states", bytes}
     end
 
+    private def queue_ghosts(center : Position) : Nil
+      @ghost_version = @ghosts.version
+      current = @ghosts.sections
+      changed = current.keys.reject { |position| current[position] == @sent_ghosts[position]? }
+      removed = @sent_ghosts.keys.reject { |position| current.has_key?(position) }
+      changed.sort_by! do |x, y, z|
+        {(x - center[0]).to_i64 ** 2 + (y - center[1]).to_i64 ** 2 + (z - center[2]).to_i64 ** 2, x, y, z}
+      end
+      @ghost_queue = Deque(Position).new(removed + changed)
+    end
+
+    private def take_ghosts(budget : Int32) : Array({Position, Ghosts::Section?})?
+      return if @ghost_queue.empty?
+      budget -= GHOST_FIELD
+      current = @ghosts.sections
+      taken = [] of {Position, Ghosts::Section?}
+      while taken.size < GHOST_UPDATES && (position = @ghost_queue.first?)
+        section = current[position]?
+        cost = GHOST_ENTRY + (section.try(&.bytes.size) || 0)
+        if cost > budget
+          @ghost_turn = taken.empty?
+          break
+        end
+        budget -= cost
+        @ghost_queue.shift
+        taken << {position, section}
+        section ? (@sent_ghosts[position] = section) : @sent_ghosts.delete(position)
+      end
+      taken unless taken.empty?
+    end
+
     private def status_frame(status : String) : Bytes?
       return if @status == status
       reset_stream if @status == "ready"
@@ -605,19 +661,26 @@ module RosegoldViewer
         @sent_entities = entities
       end
       if chat && 2 + header.bytesize > MAX_BATCH
-        header = frame_header(status, pose, position, kind, paths, hud, entities, debug, control, changed_control, nil)
+        chat = nil
+        header = frame_header(status, pose, position, kind, paths, hud, entities, debug, control, changed_control, chat)
       elsif chat
         @sent_chat_epoch = chat[:epoch]
         @sent_chat_id = chat[:entries].last?.try(&.[0]) || 0_u32
       end
-      io = IO::Memory.new(2 + header.bytesize + (data.try(&.size) || 0))
+      ghosts = take_ghosts(MAX_BATCH - 2 - header.bytesize - (data.try(&.size) || 0)) if pose
+      @ghost_turn &&= !data.nil?
+      if ghosts
+        header = frame_header(status, pose, position, kind, paths, hud, entities, debug, control, changed_control, chat, ghosts)
+      end
+      io = IO::Memory.new(2 + header.bytesize + (data.try(&.size) || 0) + (ghosts.try(&.sum { |_, section| section.try(&.bytes.size) || 0 }) || 0))
       io.write_bytes(header.bytesize.to_u16, IO::ByteFormat::LittleEndian)
       io << header
       io.write(data) if data
+      ghosts.try &.each { |_, section| io.write(section.bytes) if section }
       io.to_slice
     end
 
-    private def frame_header(status, pose, position, kind, paths, hud, entities, debug, control, changed_control, chat) : String
+    private def frame_header(status, pose, position, kind, paths, hud, entities, debug, control, changed_control, chat, ghosts = nil) : String
       JSON.build do |json|
         json.object do
           json.field "epoch", @epoch
@@ -652,6 +715,20 @@ module RosegoldViewer
               end
             end
             json.field "chat", chat if chat
+            if ghosts
+              json.field "ghosts" do
+                json.array do
+                  ghosts.each do |(x, y, z), section|
+                    json.array do
+                      json.number x
+                      json.number y
+                      json.number z
+                      json.number section.try(&.count) || 0
+                    end
+                  end
+                end
+              end
+            end
           end
           if position
             json.field "section" do

@@ -131,6 +131,56 @@ private class HostSpecClient < Rosegold::Client
   end
 end
 
+private record ViewerSpecState, name : String do
+  def to_s(io : IO) : Nil
+    io << name
+  end
+end
+
+private class ViewerSpecSchematic
+  def each_block(& : Rosegold::Vec3i, ViewerSpecState ->) : Nil
+    yield Rosegold::Vec3i.new(1, 0, 0), ViewerSpecState.new("oak_planks")
+    yield Rosegold::Vec3i.new(2, 0, 0), ViewerSpecState.new("not_a_block")
+  end
+end
+
+private class ViewerSpecCapturedSchematic
+  def each_block(&emit : Rosegold::Vec3i, String ->) : Nil
+    emit.call(Rosegold::Vec3i.new(1, 0, 0), "oak_planks")
+  end
+end
+
+private class ViewerSpecRescuingSchematic
+  def each_block(&emit : Rosegold::Vec3i, String ->) : Nil
+    513.times { |i| emit.call(Rosegold::Vec3i.new(i * 16, 0, 0), "stone") }
+  rescue Exception
+  end
+end
+
+private record ViewerSpecSchematicState, name : String do
+  def air? : Bool
+    name == "air"
+  end
+
+  def to_s(io : IO) : Nil
+    raise "viewer read an air state's name" if air?
+    io << name
+  end
+end
+
+private class UnboundedViewerSchematic
+  getter yielded = 0
+
+  def each_block(&emit : Rosegold::Vec3i, ViewerSpecSchematicState ->) : Nil
+    emit.call(Rosegold::Vec3i::ORIGIN, ViewerSpecSchematicState.new("air"))
+    loop do
+      @yielded += 1
+      raise "viewer kept reading after the ghost cap" if @yielded > 32_769
+      emit.call(Rosegold::Vec3i.new(@yielded % 32, @yielded // 1024, (@yielded // 32) % 32), ViewerSpecSchematicState.new("stone"))
+    end
+  end
+end
+
 private def viewer_post(pairing, path, token, body = "", content_type = "application/json", origin = pairing.url)
   HTTP::Client.post(pairing.url + path, headers: HTTP::Headers{
     "Origin"        => origin,
@@ -336,6 +386,57 @@ describe RosegoldViewer::Host do
       host.disable
       client.handler_count.should eq(baseline)
     end
+  ensure
+    host.try &.disable
+    client.try(&.connection?).try &.disconnect("End of viewer host spec")
+  end
+
+  it "draws ghosts from schematic-like sources at an origin and drops them on disable" do
+    client = HostSpecClient.new
+    bot = Rosegold::Bot.new(client)
+    host = RosegoldViewer::Host.new(lease_timeout: 500.milliseconds)
+    host.bind(bot)
+    origin = Rosegold::Vec3i.new(16, 0, 32)
+    host.draw_ghosts(ViewerSpecSchematic.new, origin: origin).should eq(1)
+    host.draw_ghosts({Rosegold::Vec3i::ORIGIN => ViewerSpecState.new("stone")}, origin: origin).should eq(0)
+    host.draw_ghosts(ViewerSpecSchematic.new, origin: origin).should eq(1)
+    host.draw_ghosts(ViewerSpecCapturedSchematic.new, origin: origin).should eq(0)
+    excessive = UnboundedViewerSchematic.new
+    host.draw_ghosts(excessive, origin: origin).should be_nil
+    excessive.yielded.should eq(32_769)
+    host.draw_ghosts([{Rosegold::Vec3i.new(17, 0, 32), "minecraft:oak_planks"}]).should eq(0)
+
+    pairing = host.enable.not_nil!
+    lease = viewer_pair(pairing)
+    first = viewer_frame(viewer_post(pairing, "/next", lease, %({"epoch":0,"seq":0})))
+    first["ghosts"].should eq(JSON.parse("[[1,0,2,1]]"))
+    host.disable
+    host.draw_ghosts(ViewerSpecSchematic.new).should eq(1)
+  ensure
+    host.try &.disable
+    client.try(&.connection?).try &.disconnect("End of viewer host spec")
+  end
+
+  it "keeps the previous ghosts when a schematic rescues the section cap exception" do
+    client = HostSpecClient.new
+    host = RosegoldViewer::Host.new
+    host.bind(Rosegold::Bot.new(client))
+    host.draw_ghosts([{Rosegold::Vec3i::ORIGIN, "glass"}]).should eq(0)
+    ghosts = host.@feed.@ghosts
+    previous = ghosts.sections.dup
+    ghosts.version.should eq(1_u32)
+
+    host.draw_ghosts(ViewerSpecRescuingSchematic.new).should be_nil
+    ghosts.version.should eq(1_u32)
+    ghosts.sections.should eq(previous)
+
+    failing = (0..1).each.map do |i|
+      raise ArgumentError.new("could not read schematic") if i == 1
+      {Rosegold::Vec3i::ORIGIN, "stone"}
+    end
+    expect_raises(ArgumentError, "could not read schematic") { host.draw_ghosts(failing) }
+    ghosts.version.should eq(1_u32)
+    ghosts.sections.should eq(previous)
   ensure
     host.try &.disable
     client.try(&.connection?).try &.disconnect("End of viewer host spec")

@@ -10,11 +10,11 @@ function fakeCanvas(t) {
   const uniforms = [], offsets = [], blends = [], pointers = [], attribs = new Set(), scales = [], sources = [];
   const liquidFrames = [], timers = new Map();
   let nextTimer = 0;
-  let nextFrame = 0, depthWrite = true, lost = false, bound, depthFunc = "LESS";
+  let nextFrame = 0, depthWrite = true, lost = false, bound, depthFunc = "LESS", ghostAlpha = 0, ghostTint = null;
   const gl = {
     drawingBufferWidth: 320, drawingBufferHeight: 240,
     COLOR_BUFFER_BIT: 1, DEPTH_BUFFER_BIT: 2,
-    createShader: () => ({}), shaderSource: (_, source) => sources.push(source), uniform1f: (location, value) => { if (location === "u_positionScale") scales.push(value); }, createProgram: () => ({}), createBuffer: () => ({}),
+    createShader: () => ({}), shaderSource: (_, source) => sources.push(source), uniform1f: (location, value) => { if (location === "u_positionScale") scales.push(value); if (location === "u_ghostAlpha") ghostAlpha = value; }, createProgram: () => ({}), createBuffer: () => ({}),
     getShaderParameter: () => true, getProgramParameter: () => true, getUniformLocation: (_, name) => name,
     isContextLost: () => lost,
     enable: cap => enabled.add(cap), disable: cap => enabled.delete(cap),
@@ -28,12 +28,13 @@ function fakeCanvas(t) {
     vertexAttribPointer: (index, size, type, normalized, stride, offset) => pointers.push([index, size, stride, offset, type, normalized]),
     enableVertexAttribArray: index => attribs.add(index),
     disableVertexAttribArray: index => attribs.delete(index),
-    drawArrays: (mode, first, count) => draws.push([mode, first, count, enabled.has(gl.DEPTH_TEST), depthWrite, mode === "TRIANGLES" ? uniforms.at(-1) : uniforms.at(-1), attribs.has(2), enabled.has("BLEND"), depthFunc, enabled.has("POLYGON_OFFSET_FILL"), scales.at(-1)]),
+    drawArrays: (mode, first, count) => draws.push([mode, first, count, enabled.has(gl.DEPTH_TEST), depthWrite, mode === "TRIANGLES" ? uniforms.at(-1) : uniforms.at(-1), attribs.has(2), enabled.has("BLEND"), depthFunc, enabled.has("POLYGON_OFFSET_FILL"), scales.at(-1), ghostAlpha, ghostAlpha ? ghostTint : null]),
   };
   for (const name of "TEXTURE_2D TEXTURE0 RGBA UNSIGNED_BYTE NEAREST CLAMP_TO_EDGE TEXTURE_MIN_FILTER TEXTURE_MAG_FILTER TEXTURE_WRAP_S TEXTURE_WRAP_T UNPACK_FLIP_Y_WEBGL UNPACK_PREMULTIPLY_ALPHA_WEBGL VERTEX_SHADER FRAGMENT_SHADER COMPILE_STATUS LINK_STATUS CULL_FACE DEPTH_TEST ARRAY_BUFFER STATIC_DRAW DYNAMIC_DRAW UNSIGNED_BYTE FLOAT SHORT TRIANGLES LINE_STRIP POINTS BLEND POLYGON_OFFSET_FILL LEQUAL LESS SRC_ALPHA ONE_MINUS_SRC_ALPHA".split(" ")) gl[name] = name;
   for (const name of "activeTexture bindTexture pixelStorei texImage2D texParameteri compileShader deleteShader attachShader linkProgram detachShader deleteProgram useProgram clearColor clear viewport uniformMatrix4fv".split(" ")) gl[name] = () => {};
   gl.uniform2f = () => {};
   gl.uniform3f = (_, x, y, z) => offsets.push([x, y, z]);
+  gl.uniform4f = (name, ...values) => { if (name === "u_ghostTint") ghostTint = values; };
   gl.uniform4fv = (name, frames) => { if (name === "u_liquidFrames[0]") liquidFrames.push([...frames]); };
   const window = Object.assign(new EventTarget(), {
     devicePixelRatio: 1,
@@ -320,8 +321,9 @@ test("cutout terrain discards transparent texels, legacy tiles fall back to soli
   const renderer = new TerrainRenderer(scene.canvas, { airStateIds: [0] });
   const fragment = scene.sources[1];
   const terrainBranch = fragment.slice(fragment.indexOf("if (u_textured && v_tile.x < 254.5)"));
-  assert.match(terrainBranch, /if \(sampled\.a < 0\.5\) \{\s+if \(v_material == 1\.0\) discard;\s+color = vec4\(v_color \* v_shade, 1\.0\);\s+return;\s+\}\s+color = vec4\(sampled\.rgb \* v_shade, 1\.0\);\s+return;\s+\}\s+color = vec4\(v_color \* v_shade, 1\.0\);/);
-  assert.match(terrainBranch, /if \(u_water\) \{\s+if \(sampled\.a < 0\.004\) discard;\s+color = vec4\(sampled\.rgb \* vec3\(0\.247, 0\.463, 0\.894\) \* v_shade, sampled\.a\);/);
+  assert.match(terrainBranch, /if \(sampled\.a < 0\.5\) \{\s+if \(v_material == 1\.0\) discard;\s+return vec4\(v_color \* v_shade, 1\.0\);\s+\}\s+return vec4\(sampled\.rgb \* v_shade, 1\.0\);\s+\}\s+return vec4\(v_color \* v_shade, 1\.0\);/);
+  assert.match(terrainBranch, /if \(u_water\) \{\s+if \(sampled\.a < 0\.004\) discard;\s+return vec4\(sampled\.rgb \* vec3\(0\.247, 0\.463, 0\.894\) \* v_shade, sampled\.a\);/);
+  assert.match(fragment, /color = surface\(\);\s+if \(v_mark > 0\.5\) color\.rgb = mix\(color\.rgb, vec3\(1, 0\.15, 0\.1\), 0\.6\);\s+if \(u_ghostAlpha > 0\.0\) color = vec4\(mix\(color\.rgb, u_ghostTint\.rgb, u_ghostTint\.a\), u_ghostAlpha\);/);
   assert.match(fragment, /if \(!u_textured \|\| v_tile\.x > 254\.5\) discard;[\s\S]*if \(stage\.a < 0\.004\) discard;/);
   renderer.dispose();
 });
@@ -347,7 +349,7 @@ test("crack overlay needs an opaque target and ignores non-opaque neighbors", t 
   renderer.dispose();
 });
 
-test("terrain uses packed 16-byte short vertices with cutout and shade attributes that overlays and paths never see", t => {
+test("terrain uses packed 16-byte short vertices with cutout, shade and mark attributes that overlays and paths never see", t => {
   const scene = fakeCanvas(t);
   const renderer = new TerrainRenderer(scene.canvas, { airStateIds: [0] });
   const states = new Uint16Array(4096);
@@ -358,15 +360,17 @@ test("terrain uses packed 16-byte short vertices with cutout and shade attribute
   renderer.setBreaking({ position: [0, 0, 0], stage: 1 });
   renderer.setPaths([{ name: "p", color: 0xffffff, points: [[1, 1, 1], [2, 2, 2]] }]);
   scene.draw();
-  const terrain = scene.pointers.slice(0, 6);
+  const terrain = scene.pointers.slice(0, 7);
   assert.deepEqual(terrain, [
     [0, 3, 16, 0, "SHORT", false], [1, 3, 16, 6, "UNSIGNED_BYTE", true], [2, 2, 16, 9, "UNSIGNED_BYTE", false],
     [3, 2, 16, 11, "UNSIGNED_BYTE", false], [4, 1, 16, 13, "UNSIGNED_BYTE", false], [5, 1, 16, 14, "UNSIGNED_BYTE", true],
+    [6, 1, 16, 15, "UNSIGNED_BYTE", false],
   ]);
-  const later = scene.pointers.slice(6);
+  const later = scene.pointers.slice(7);
   assert.ok(later.every(([index, , stride]) => index < 4 && stride !== 16), "break and path vertices stay float");
   assert.equal(scene.enabledAttribs().has(4), false, "cutout attribute is disabled after the frame");
   assert.equal(scene.enabledAttribs().has(5), false, "shade attribute is disabled after the frame");
+  assert.equal(scene.enabledAttribs().has(6), false, "mark attribute is disabled after the frame");
   renderer.dispose();
 });
 
@@ -458,5 +462,130 @@ test("animates pack water and lava tiles without reuploading meshes; lava writes
   renderer.removeSection([0, 0, 0]);
   scene.draw(201);
   assert.equal(scene.timers.size, 0);
+  renderer.dispose();
+});
+
+function vertices(data) {
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  return Array.from({ length: data.length / 16 }, (_, i) => ({
+    position: [0, 2, 4].map(offset => view.getInt16(i * 16 + offset, true) / 32),
+    mark: data[i * 16 + 15],
+  }));
+}
+
+function markedBounds(data) {
+  const marked = vertices(data).filter(v => v.mark).map(v => v.position);
+  if (!marked.length) return null;
+  return [Math.min, Math.max].map(pick => [0, 1, 2].map(axis => pick(...marked.map(p => p[axis]))));
+}
+
+test("tints conflicting blocks with their real geometry inside a lava pool and on connected panes", t => {
+  const scene = fakeCanvas(t);
+  const renderer = new TerrainRenderer(scene.canvas, { airStateIds: [0] });
+  renderer.setAtlas({
+    image: {}, columns: 4, rows: 4, tilesFor: () => [0, 0, 0, 0, 0, 0],
+    modelFor: state => state === 2 ? "lava" : state === 5 ? "pane" : undefined,
+    variantFor: state => state === 5 ? 10 : 0,
+  });
+  renderer.setPose([8, 8, 8], [0, 0, 1], 0);
+  const real = new Uint16Array(4096);
+  for (let z = 0; z < 3; z++) for (let x = 0; x < 3; x++) real[x + 16 * z] = 2;
+  for (let x = 5; x < 8; x++) real[x] = 5;
+  renderer.replaceSection([0, 0, 0], real);
+  scene.draw();
+  const plain = vertices(scene.uploads.at(-1).data);
+
+  const lavaCenter = 1 + 16;
+  const paneCenter = 6;
+  const ghosts = new Uint16Array(4096).fill(0xFFFF);
+  ghosts[lavaCenter] = 1;
+  ghosts[paneCenter] = 1;
+  renderer.setGhosts([0, 0, 0], ghosts);
+  assert.deepEqual(scene.draw().filter(d => d[11] > 0), [], "conflicts add no overlay");
+  const tinted = vertices(scene.uploads.at(-1).data);
+  assert.deepEqual(tinted.map(v => v.position), plain.map(v => v.position), "the real mesh keeps its geometry");
+
+  const surface = Math.max(...plain.filter(v => v.position[0] <= 3 && v.position[2] <= 3).map(v => v.position[1]));
+  assert.ok(surface > 0.85 && surface < 1, "pool surface is below a full block");
+  const lava = tinted.filter(v => v.mark && v.position[2] >= 1);
+  assert.ok(lava.every(({ position: [x, , z] }) => x >= 1 && x <= 2 && z >= 1 && z <= 2), "only the planned lava cell is tinted");
+  assert.equal(Math.max(...lava.map(v => v.position[1])), surface, "the tinted lava cell is the pool surface");
+  assert.ok(lava.every(v => v.position[1] === 0 || v.position[1] === surface), "no sides inside the pool");
+  const pane = tinted.filter(v => v.mark && v.position[2] < 1);
+  assert.ok(pane.length > 0);
+  assert.deepEqual([Math.min(...pane.map(v => v.position[0])), Math.max(...pane.map(v => v.position[0]))], [6, 7], "the tinted pane keeps both arms");
+
+  renderer.setGhosts([0, 0, 0], null);
+  scene.draw();
+  assert.equal(markedBounds(scene.uploads.at(-1).data), null);
+  renderer.dispose();
+});
+
+test("animates ghost-only water", t => {
+  const scene = fakeCanvas(t);
+  const renderer = new TerrainRenderer(scene.canvas, { airStateIds: [0] });
+  renderer.setAtlas({
+    image: {}, columns: 4, rows: 2, tilesFor: () => [1, 1, 0, 0, 1, 1],
+    modelFor: state => state === 2 ? "water" : undefined,
+    animations: { waterStill: [[0, 2], [4, 1]], waterFlow: [[1, 1], [5, 3]] },
+  });
+  renderer.setPose([8, 8, 8], [0, 0, 1], 0);
+  const ghosts = new Uint16Array(4096).fill(0xFFFF);
+  ghosts[0] = 2;
+  renderer.setGhosts([0, 0, 0], ghosts);
+  scene.draw(0);
+  assert.deepEqual(scene.liquidFrames.at(-1).slice(0, 8), [0, 0, 0, 0, 1, 0, 1, 0]);
+  assert.equal(scene.timers.size, 1);
+  [...scene.timers.values()][0].callback();
+  scene.draw(151);
+  assert.deepEqual(scene.liquidFrames.at(-1).slice(0, 8), [0, 0, 0, 0, 1, 0, 1, 1]);
+  renderer.dispose();
+});
+
+test("draws ghosts translucently after terrain and hides cells already built", t => {
+  const scene = fakeCanvas(t);
+  const renderer = new TerrainRenderer(scene.canvas, { airStateIds: [0] });
+  renderer.setPose([2, 2, 2], [0, 0, 1], 0);
+  const real = new Uint16Array(4096);
+  real[0] = 1;
+  real[2] = 4;
+  renderer.replaceSection([0, 0, 0], real);
+  const ghosts = new Uint16Array(4096).fill(0xFFFF);
+  ghosts[0] = 1;
+  ghosts[2] = 3;
+  ghosts[1000] = 3;
+  renderer.setGhosts([0, 0, 0], ghosts);
+  const ghostDraws = draws => draws.filter(d => d[11] > 0).map(d => [d[2], d[4], d[7], d[9], d[12][0]]);
+  const first = scene.draw();
+  assert.equal(first[0][11], 0, "terrain is drawn opaque first");
+  assert.deepEqual(ghostDraws(first), [[36, false, true, true, 0.55]]);
+  assert.deepEqual(markedBounds(scene.uploads[0].data), [[2, 0, 0], [3, 1, 1]], "the conflicting real block is tinted");
+
+  real[2] = 3;
+  renderer.replaceSection([0, 0, 0], real);
+  assert.deepEqual(ghostDraws(scene.draw()), [[36, false, true, true, 0.55]]);
+  assert.equal(markedBounds(scene.uploads.at(-1).data), null);
+
+  renderer.setGhosts([0, 0, 0], null);
+  assert.deepEqual(ghostDraws(scene.draw()), []);
+  renderer.setGhosts([0, 0, 0], ghosts);
+  renderer.clear();
+  renderer.setPose([2, 2, 2], [0, 0, 1], 0);
+  assert.deepEqual(ghostDraws(scene.draw()), []);
+  renderer.dispose();
+});
+
+test("draws water ghosts with the water shading once textures load", t => {
+  const scene = fakeCanvas(t);
+  const renderer = new TerrainRenderer(scene.canvas, { airStateIds: [0] });
+  renderer.setAtlas({ image: {}, columns: 4, rows: 4, tilesFor: () => [0, 0, 0, 0, 0, 0], modelFor: state => state === 3 ? "water" : undefined, variantFor: () => 0 });
+  renderer.setPose([2, 2, 2], [0, 0, 1], 0);
+  const ghosts = new Uint16Array(4096).fill(0xFFFF);
+  ghosts[0] = 3;
+  renderer.setGhosts([0, 0, 0], ghosts);
+  const drawn = scene.draw().filter(d => d[11] > 0);
+  assert.equal(drawn.length, 1);
+  assert.equal(drawn[0][5], 1, "water mode on for the water ghost");
+  assert.ok(drawn[0][2] > 0);
   renderer.dispose();
 });

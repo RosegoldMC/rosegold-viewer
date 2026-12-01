@@ -455,6 +455,44 @@ test("same-block panes omit stacked faces and mutually connected side caps", () 
   }
 });
 
+test("same-block bars omit only mutually connected side caps and never stacked faces", () => {
+  const atlas = parseManifest({ protocol: 777, tileSize: 16, columns: 1, rows: 1,
+    registry: { max: 6, blocks: [[0, "air"], [1, "iron_bars"], [6, "glass_pane"]] },
+    blocks: [[1, 2], [2, 8], [3, 0], [4, 1], [5, 1]].map(([min, variant]) =>
+      ({ min, max: min, faces: [0, 0, 0, 0, 0, 0], model: "bars", variant }))
+      .concat([{ min: 6, max: 6, faces: [0, 0, 0, 0, 0, 0], model: "pane", variant: 8 }]),
+  });
+  const world = new Terrain([0]);
+  world.setTextures({ columns: atlas.columns, modelFor: lookupModels(atlas), variantFor: lookupVariants(atlas),
+    tilesFor: lookupTiles(atlas), nameFor: lookupNames(atlas.registry) });
+
+  for (const [axis, first, second, total, name] of [
+    [0, 1, 2, 15 + 17 - 2, "mutual east/west connection"],
+    [0, 1, 3, 15 + 8, "one-sided connection"],
+    [1, 3, 3, 16, "stacked posts"],
+    [1, 4, 4, 15 + 15, "stacked arms"],
+    [0, 1, 6, 15 + 10, "bars beside a glass pane"],
+  ]) {
+    const neighbor = [0, 0, 0];
+    neighbor[axis] = 1;
+    world.replaceSection(origin, section([0, 0, 0, first], [...neighbor, second]));
+    assert.equal(world.mesh(origin).length / bytesPerFace, total, name);
+  }
+});
+
+test("packed iron bar caps do not overlap the faces of blocks above and below", () => {
+  const world = new Terrain([0]);
+  world.setTextures({ columns: 2, tilesFor: state => Array(6).fill(state - 1), modelFor: state => state === 2 ? "bars" : undefined });
+  world.replaceSection(origin, section([0, 0, 0, 1], [0, 1, 0, 2], [0, 2, 0, 1]));
+  const mesh = world.mesh(origin);
+  const yByTile = [new Set(), new Set()];
+  for (let i = 0; i < mesh.length; i += bytesPerFace) {
+    if (normal(mesh, i)[1] !== 0) yByTile[tileAt(mesh, i)[0]].add(point(mesh, i)[1]);
+  }
+  assert.deepEqual(yByTile[0], new Set([0, 1, 2, 3]), "stone faces remain at block boundaries");
+  assert.deepEqual(yByTile[1], new Set([1 + 1 / VERTEX_POSITION_SCALE, 2 - 1 / VERTEX_POSITION_SCALE]));
+});
+
 test("crop emits exactly the shared model quads; non-finite variants are not cached", () => {
   const calls = [];
   const world = new Terrain([0], (model, variant) => { calls.push([model, variant]); return [slab]; });

@@ -171,6 +171,8 @@ module PackBuilder::TerrainRules
       return {"pane", pane_rule}
     end
     case name
+    when "iron_bars"
+      {"bars", shape(name) { |p| connections(p) }}
     when "shroomlight"
       {nil, shape(name) { nil }}
     when "spruce_fence", "oak_fence"

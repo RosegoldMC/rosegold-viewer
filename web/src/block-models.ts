@@ -110,6 +110,43 @@ function pane(connections: number): ModelQuad[] {
   return result;
 }
 
+function bars(connections: number): ModelQuad[] {
+  const open = (quad: ModelQuad): ModelQuad => ({ ...quad, boundary: undefined });
+  // Vanilla's 0.001 inset rounds to zero on the terrain mesh's 1/32-block grid.
+  const ends = (from: Point, to: Point, down: UvRect, up: UvRect) => [0.5, 15.5].flatMap(y => [
+    plane(3, [from[0], y, from[2]], [to[0], y, to[2]], down), plane(2, [from[0], y, from[2]], [to[0], y, to[2]], up),
+  ]);
+  const sheets = (x: number, from: number, to: number, west: UvRect, east: UvRect) =>
+    [plane(1, [x, 0, from], [x, 16, to], west), plane(0, [x, 0, from], [x, 16, to], east)];
+  const result = ends([7, 0, 7], [9, 0, 9], [7, 7, 9, 9], [7, 7, 9, 9]);
+  const arms = [0, 1, 2, 3].filter(turn => connections & (1 << turn));
+  if (arms.length === 0) {
+    result.push(...sheets(8, 7, 9, [7, 0, 9, 16], [9, 0, 7, 16]), plane(5, [7, 0, 8], [9, 16, 8], [7, 0, 9, 16]), plane(4, [7, 0, 8], [9, 16, 8], [9, 0, 7, 16]));
+  }
+  for (let turn = 0; turn < 4; turn++) {
+    const quads: ModelQuad[] = [];
+    const alt = turn >= 2;
+    if (arms.length === 1 && arms[0] === turn) {
+      const [near, far] = alt ? [7, 8] : [8, 9];
+      quads.push(...sheets(8, near, far, alt ? [8, 0, 9, 16] : [8, 0, 7, 16], alt ? [9, 0, 8, 16] : [7, 0, 8, 16]));
+      const at = alt ? 7 : 9;
+      quads.push(plane(5, [7, 0, at], [9, 16, at], alt ? [7, 0, 9, 16] : [9, 0, 7, 16]), plane(4, [7, 0, at], [9, 16, at], alt ? [9, 0, 7, 16] : [7, 0, 9, 16]));
+    }
+    if (connections & (1 << turn)) {
+      if (alt) {
+        quads.push(...sheets(8, 8, 16, [8, 0, 0, 16], [0, 0, 8, 16]), plane(4, [7, 0, 9], [9, 16, 16], [7, 0, 9, 16]),
+          open(plane(3, [7, 0, 9], [9, 16, 16], [9, 9, 7, 16])), open(plane(2, [7, 0, 9], [9, 16, 16], [7, 9, 9, 16])),
+          ...ends([7, 0, 9], [9, 0, 16], [9, 9, 7, 16], [7, 9, 9, 16]));
+      } else {
+        quads.push(...sheets(8, 0, 8, [16, 0, 8, 16], [8, 0, 16, 16]), plane(5, [7, 0, 0], [9, 16, 7], [7, 0, 9, 16]),
+          ...ends([7, 0, 0], [9, 0, 7], [9, 0, 7, 7], [7, 0, 9, 7]));
+      }
+    }
+    result.push(...quads.map(quad => rotate(quad, turn % 2)));
+  }
+  return result;
+}
+
 function composter(level: number): ModelQuad[] {
   const fill = level === 0 ? 2 : Math.min(2 * level + 1, 15);
   return [
@@ -196,6 +233,7 @@ const models = new Map<string, readonly (readonly ModelQuad[])[]>([
   ["crop", [crop()]],
   ["fence", Array.from({ length: 16 }, (_, i) => fence(i))],
   ["pane", Array.from({ length: 16 }, (_, i) => pane(i))],
+  ["bars", Array.from({ length: 16 }, (_, i) => bars(i))],
   ["composter", Array.from({ length: 9 }, (_, i) => composter(i))],
   ["lantern", [lantern(0), lantern(1)]],
   ["torch", [torch()]],

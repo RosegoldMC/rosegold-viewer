@@ -25,7 +25,7 @@ function direction(quad) {
 }
 
 test("bounded variants reuse quads on the 1/32 grid with consistent triangles", () => {
-  for (const [model, count] of Object.entries({ crop: 1, fence: 16, pane: 16, composter: 9, lantern: 2, rail: 10, stairs: 40 })) {
+  for (const [model, count] of Object.entries({ crop: 1, fence: 16, pane: 16, bars: 16, composter: 9, lantern: 2, rail: 10, stairs: 40 })) {
     assert.deepEqual(modelQuads(model, count), []);
     assert.deepEqual(modelQuads(model, -1), []);
     assert.deepEqual(modelQuads(model, 0.5), []);
@@ -174,4 +174,27 @@ test("pane connections add one arm each and face the unconnected sides", () => {
   }
   const edges = modelQuads("pane", 15).filter(quad => quad.face === 2 && direction(quad) !== 2);
   assert.deepEqual(edges.map(direction).sort(), [0, 1, 4, 5]);
+});
+
+test("bars follow vanilla's post, cap and side elements", () => {
+  for (let variant = 0; variant < 16; variant++) {
+    const horizontal = modelQuads("bars", variant).filter(quad => quad.face === 2 || quad.face === 3);
+    const facesAt = y => horizontal.filter(quad => minMax(quad, 1).every(value => value === y)).map(direction).sort();
+    const arms = [1, 2, 4, 8].filter(bit => variant & bit).length;
+    const altArms = [4, 8].filter(bit => variant & bit).length;
+    const capFaces = Array(arms + 1).fill([2, 3]).flat().sort();
+    assert.deepEqual(facesAt(1 / 32), capFaces, `variant ${variant} lower inset caps`);
+    assert.deepEqual(facesAt(31 / 32), capFaces, `variant ${variant} upper inset caps`);
+    assert.deepEqual(facesAt(0), Array(altArms).fill(3), `variant ${variant} bottom of alternate arms`);
+    assert.deepEqual(facesAt(1), Array(altArms).fill(2), `variant ${variant} top of alternate arms`);
+    assert.ok(horizontal.every(quad => quad.boundary === undefined));
+  }
+  const north = modelQuads("bars", 1);
+  assert.deepEqual(north.filter(quad => quad.boundary !== undefined).map(quad => quad.boundary), [5]);
+  assert.ok(north.every(quad => minMax(quad, 2)[0] >= 0 && minMax(quad, 2)[1] <= 9 / 16));
+  const sheet = north.filter(quad => minMax(quad, 0).every(value => value === 0.5) && minMax(quad, 2)[0] === 0);
+  assert.deepEqual(sheet.map(direction).sort(), [0, 1]);
+  assert.deepEqual(modelQuads("bars", 4).filter(quad => quad.boundary !== undefined).map(quad => quad.boundary), [4]);
+  assert.deepEqual(modelQuads("bars", 2).filter(quad => quad.boundary !== undefined).map(quad => quad.boundary), [0]);
+  assert.deepEqual(modelQuads("bars", 8).filter(quad => quad.boundary !== undefined).map(quad => quad.boundary), [1]);
 });

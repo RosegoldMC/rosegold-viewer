@@ -4,7 +4,7 @@ import { load } from "../scripts/load-for-test.mjs";
 
 const { MAX_MISSING_REPORTS, SECTION_VOLUME, Terrain, VERTEX_POSITION_SCALE, VERTEX_STRIDE, VERTEX_UV_SCALE, cellIndex, describeMissingTexture, faceUv } = load("terrain");
 const { cameraMatrix, unitLook } = load("camera");
-const { lookupModels, lookupTiles, lookupVariants, parseManifest } = load("atlas");
+const { lookupModels, lookupNames, lookupTiles, lookupVariants, parseManifest } = load("atlas");
 
 const bytesPerFace = 6 * VERTEX_STRIDE;
 const origin = [0, 0, 0];
@@ -421,6 +421,38 @@ test("glass culls against glass but leaves do not cull leaves", () => {
   leaves.replaceSection(origin, section([1, 1, 1, 2], [2, 1, 1, 2]));
   leaves.setTextures({ columns: 4, tilesFor: () => Array(6).fill(0), modelFor: () => "leaves" });
   assert.equal(faceCount(leaves, origin), 12);
+});
+
+test("same-block panes omit stacked faces and mutually connected side caps", () => {
+  const atlas = parseManifest({ protocol: 777, tileSize: 16, columns: 2, rows: 1,
+    registry: { max: 8, blocks: [[0, "air"], [1, "glass_pane"], [6, "red_stained_glass_pane"], [8, "blue_stained_glass_pane"]] },
+    blocks: [0, 2, 8, 4, 1, 2, 8, 8].map((variant, i) =>
+      ({ min: i + 1, max: i + 1, faces: [0, 0, 1, 1, 0, 0], model: "pane", variant })),
+  });
+  const world = new Terrain([0]);
+  world.setTextures({ columns: atlas.columns, modelFor: lookupModels(atlas), variantFor: lookupVariants(atlas),
+    tilesFor: lookupTiles(atlas), nameFor: lookupNames(atlas.registry) });
+
+  for (const [axis, first, second, total, seamFaces, name] of [
+    [0, 2, 3, 18, 0, "east/west connection"],
+    [2, 4, 5, 18, 0, "south/north connection"],
+    [0, 2, 1, 16, 1, "one-sided connection"],
+    [0, 2, 7, 20, 2, "clear and red panes"],
+    [0, 6, 8, 20, 2, "red and blue panes"],
+    [1, 2, 3, 16, 0, "stacked panes with different connections"],
+    [1, 2, 7, 20, 4, "stacked clear and red panes"],
+  ]) {
+    const neighbor = [0, 0, 0];
+    neighbor[axis] = 1;
+    world.replaceSection(origin, section([0, 0, 0, first], [...neighbor, second]));
+    const mesh = world.mesh(origin);
+    assert.equal(mesh.length / bytesPerFace, total, name);
+    let onSeam = 0;
+    for (let i = 0; i < mesh.length; i += bytesPerFace) {
+      if ([0, 1, 2, 5].every(vertex => point(mesh, i + vertex * VERTEX_STRIDE)[axis] === 1)) onSeam++;
+    }
+    assert.equal(onSeam, seamFaces, name);
+  }
 });
 
 test("crop emits exactly the shared model quads; non-finite variants are not cached", () => {

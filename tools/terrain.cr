@@ -151,7 +151,8 @@ module PackBuilder::Terrain
     end
     pix = sprite(assets, "block/" + base, model.nil? || model == "lantern") do |image|
       case model
-      when "glass"
+      when "glass", "pane"
+        next true if base.ends_with?("_pane_top")
         lo, hi = image.alpha_extrema
         lo < 255 && hi > 0
       when "leaves", "crop", "cross", "rail", "lantern"
@@ -161,7 +162,7 @@ module PackBuilder::Terrain
       end
     end
     return unless pix
-    if model == "glass" && !cutout(pix)
+    if (model == "glass" || (model == "pane" && !base.ends_with?("_pane_top"))) && !cutout(pix)
       low, high = pix.alpha_extrema
       if low < high
         i = 3

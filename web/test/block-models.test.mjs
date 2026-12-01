@@ -25,7 +25,7 @@ function direction(quad) {
 }
 
 test("bounded variants reuse quads on the 1/32 grid with consistent triangles", () => {
-  for (const [model, count] of Object.entries({ crop: 1, fence: 16, composter: 9, lantern: 2, rail: 10, stairs: 40 })) {
+  for (const [model, count] of Object.entries({ crop: 1, fence: 16, pane: 16, composter: 9, lantern: 2, rail: 10, stairs: 40 })) {
     assert.deepEqual(modelQuads(model, count), []);
     assert.deepEqual(modelQuads(model, -1), []);
     assert.deepEqual(modelQuads(model, 0.5), []);
@@ -41,7 +41,8 @@ test("bounded variants reuse quads on the 1/32 grid with consistent triangles", 
         assert.ok(quad.uv.every(value => value >= 0 && value <= 1));
         assert.ok(quad.face >= 0 && quad.face < directions.length);
         assert.ok(dot(normal([a, b, c]), normal([a, c, d])) > 0);
-        if (model !== "composter") assert.ok(dot(normal([a, b, c]), directions[quad.face]) > 0);
+        const paneEndCap = model === "pane" && quad.face === 2 && [0, 1, 4, 5].includes(quad.boundary);
+        if (model !== "composter") assert.ok(dot(normal([a, b, c]), directions[paneEndCap ? quad.boundary : quad.face]) > 0);
       }
     }
   }
@@ -159,4 +160,18 @@ test("stairs expose only the expected half-cell surfaces in both halves and ever
       assert.deepEqual(extremeQuads.map(quad => 2 * minMax(quad, 0)[0] + 4 * minMax(quad, 2)[0]).sort(), raised);
     }
   }
+});
+
+test("pane connections add one arm each and face the unconnected sides", () => {
+  assert.equal(modelQuads("pane", 0).length, 2 + 4);
+  assert.equal(modelQuads("pane", 1).length, 2 + 5 + 3);
+  assert.equal(modelQuads("pane", 15).length, 2 + 4 * 5);
+  const unconnected = modelQuads("pane", 0).slice(2);
+  assert.deepEqual(unconnected.map(direction).sort(), [0, 1, 4, 5]);
+  for (const quad of unconnected) {
+    const [left, right] = quad.face === 0 || quad.face === 4 ? [7 / 16, 9 / 16] : [9 / 16, 7 / 16];
+    assert.deepEqual(params(quad), [[left, 0], [left, 1], [right, 1], [right, 0]]);
+  }
+  const edges = modelQuads("pane", 15).filter(quad => quad.face === 2 && direction(quad) !== 2);
+  assert.deepEqual(edges.map(direction).sort(), [0, 1, 4, 5]);
 });

@@ -126,7 +126,7 @@ test("block models are optional, strictly parsed, and scoped to fully textured r
 
 test("orchard variants are model-bounded and default to zero without a textured model", async () => {
   const faces = [0, 0, 1, 0, 0, 0];
-  const maxima = { leaves: 0, cross: 0, crop: 0, glass: 0, fence: 15, composter: 8, lantern: 1, rail: 9, stairs: 39, water: 15, lava: 15 };
+  const maxima = { leaves: 0, cross: 0, crop: 0, glass: 0, fence: 15, composter: 8, lantern: 1, rail: 9, stairs: 39, water: 15, lava: 15, pane: 15 };
   const blocks = Object.entries(maxima).map(([model, variant], i) => ({ min: i * 2, max: i * 2 + 1, faces, model, variant }));
   blocks.push({ min: 30, max: 30, faces, model: "stairs" });
   blocks.push({ min: 31, max: 31, faces: [0, -1, 1, 0, 0, 0], model: "fence", variant: 15 });

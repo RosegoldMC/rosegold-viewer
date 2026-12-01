@@ -16,7 +16,7 @@ export const BREAK_STAGES = 10;
 
 const MODEL_VARIANT_MAX = {
   leaves: 0, cross: 0, crop: 0, glass: 0,
-  fence: 15, composter: 8, lantern: 1, torch: 0, rail: 9, stairs: 39, water: 15, lava: 15,
+  fence: 15, pane: 15, composter: 8, lantern: 1, torch: 0, rail: 9, stairs: 39, water: 15, lava: 15,
   mesh: 255,
 } as const;
 export type BlockModel = keyof typeof MODEL_VARIANT_MAX;

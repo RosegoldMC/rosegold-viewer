@@ -38,6 +38,7 @@ const faces = [
   { step: [0, 0, 1], corners: [0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1] },
   { step: [0, 0, -1], corners: [0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0] },
 ] as const;
+const paneConnectionBits = [2, 8, 0, 0, 4, 1];
 
 const triangles = [0, 3, 6, 0, 6, 9];
 const quadOrder = [0, 1, 2, 0, 2, 3];
@@ -74,7 +75,7 @@ export function faceUv(face: number, x: number, y: number, z: number): readonly 
 
 export type TerrainModel = BlockModel;
 
-const CUTOUT_MODELS: ReadonlySet<TerrainModel> = new Set(["leaves", "cross", "crop", "glass", "fence", "lantern", "torch", "rail", "composter"]);
+const CUTOUT_MODELS: ReadonlySet<TerrainModel> = new Set(["leaves", "cross", "crop", "glass", "fence", "pane", "lantern", "torch", "rail", "composter"]);
 
 export interface TileSource {
   readonly columns: number;
@@ -262,11 +263,19 @@ export class Terrain {
     return state !== undefined && !this.air.has(state) && this.textures?.modelFor?.(state) === undefined;
   }
 
-  private hides(model: TerrainModel | undefined, adjacent: number | undefined): boolean {
+  private hides(model: TerrainModel | undefined, adjacent: number | undefined, face: number, state: number, variant: number): boolean {
     if (adjacent === undefined || this.air.has(adjacent)) return false;
     const adjacentModel = this.textures?.modelFor?.(adjacent);
     if (adjacentModel === undefined) return true;
-    return adjacentModel === model && (model === "glass" || model === "water" || model === "lava");
+    if (adjacentModel !== model) return false;
+    if (model !== "pane") return model === "glass" || model === "water" || model === "lava";
+    if (state !== adjacent) {
+      const name = this.textures?.nameFor?.(state);
+      if (name === undefined || name !== this.textures?.nameFor?.(adjacent)) return false;
+    }
+    if (face === 2 || face === 3) return true;
+    const adjacentVariant = this.textures?.variantFor?.(adjacent) ?? 0;
+    return Boolean((variant & paneConnectionBits[face]) && (adjacentVariant & paneConnectionBits[face ^ 1]));
   }
 
   private quadsFor(model: TerrainModel, variant: number): readonly ModelQuad[] {
@@ -388,7 +397,7 @@ export class Terrain {
 
           if (model === "water" || model === "lava") {
             const coveredTop = this.isOpaque(adjacentAt(x, y, z, 2));
-            const visible = faces.map((_, f) => !this.hides(model, adjacentAt(x, y, z, f)));
+            const visible = faces.map((_, f) => !this.hides(model, adjacentAt(x, y, z, f), f, state, variant));
             if (!coveredTop && !visible.some(Boolean)) continue;
             const { heights, flowUv } = liquidSurface(variant, (dx, dy, dz) => {
               const nearby = liquidStateAt(x + dx, y + dy, z + dz);
@@ -423,7 +432,8 @@ export class Terrain {
           if (model !== undefined && model !== "leaves" && model !== "glass" && (model !== "mesh" || mesh)) {
             const color = stateColor(state);
             for (const quad of mesh?.quads ?? this.quadsFor(model, variant)) {
-              if (quad.boundary !== undefined && this.hides(model, adjacentAt(x, y, z, quad.boundary))) continue;
+              const { boundary } = quad;
+              if (boundary !== undefined && this.hides(model, adjacentAt(x, y, z, boundary), boundary, state, variant)) continue;
               emit(x, y, z, quad.corners, quad.uv, quad.doubleSided ? doubleSidedOrder : quadOrder, color,
                 tiles?.[quad.face] ?? -1, material, quad.face, quad.doubleSided ? null : quadFace(quad.corners) ?? null);
             }
@@ -432,7 +442,7 @@ export class Terrain {
 
           let color: readonly [number, number, number] | undefined;
           for (let f = 0; f < faces.length; f++) {
-            if (this.hides(model, adjacentAt(x, y, z, f))) continue;
+            if (this.hides(model, adjacentAt(x, y, z, f), f, state, variant)) continue;
             color ??= stateColor(state);
             emit(x, y, z, faces[f].corners, undefined, cubeOrder, color, tiles?.[f] ?? -1, material, f, f);
           }

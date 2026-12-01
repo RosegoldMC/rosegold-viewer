@@ -13,14 +13,14 @@ describe RosegoldViewer::PackIndex do
       end
     end
     RosegoldViewer::PackIndex::FILES.size.should eq 4
-    RosegoldViewer::PackIndex::BASE.should eq "https://cdn.jsdelivr.net/gh/RosegoldMC/rosegold-viewer-packs@v1"
+    RosegoldViewer::PackIndex::BASE.should eq "https://cdn.jsdelivr.net/gh/RosegoldMC/rosegold-viewer-packs@v2"
   end
 
   it "describes a CDN source with subresource integrity values" do
     json = JSON.parse(RosegoldViewer::PackIndex.source_json(777_u32, :ocd).not_nil!)
     json["source"].should eq "ocd"
     json["protocol"].should eq 777
-    json["base"].should eq "https://cdn.jsdelivr.net/gh/RosegoldMC/rosegold-viewer-packs@v1/777/ocd/"
+    json["base"].should eq "https://cdn.jsdelivr.net/gh/RosegoldMC/rosegold-viewer-packs@v2/777/ocd/"
     hex = RosegoldViewer::PackIndex::FILES[{777_u32, "ocd"}]["atlas.png"]
     json["files"]["atlas.png"].should eq "sha256-#{Base64.strict_encode(hex.hexbytes)}"
     RosegoldViewer::PackIndex.source_json(776_u32, :vanilla).should be_nil

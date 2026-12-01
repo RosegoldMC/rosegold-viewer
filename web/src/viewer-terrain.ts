@@ -4,7 +4,7 @@ import type { EntitySink } from "./entity-glue.js";
 import type { TerrainBatch } from "./wire.js";
 
 type TerrainSink = Pick<import("./renderer.js").TerrainRenderer,
-  "replaceSection" | "removeSection" | "setPose" | "setPaths" | "setBreaking" | "clear" | "dispose">;
+  "replaceSection" | "removeSection" | "setPose" | "setPaths" | "setGhosts" | "setBreaking" | "clear" | "dispose">;
 type EntityFactory = (renderer: TerrainSink) => EntitySink | null;
 
 function inWindow(position: SectionPosition, center: SectionPosition): boolean {
@@ -102,6 +102,10 @@ export class ViewerTerrain {
     }
     this.syncPaths();
     if (batch.entities !== undefined) this.entities?.replaceAll(batch.entities);
+    if (batch.ghosts) {
+      if (!this.renderer || !this.hasAir) throw new Error("Missing terrain metadata");
+      for (const { position, cells } of batch.ghosts) this.renderer.setGhosts(position, cells);
+    }
 
     const { section } = batch;
     if (!section) return;

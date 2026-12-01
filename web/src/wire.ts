@@ -1,6 +1,7 @@
 import { isProtocol, type Protocol } from "./protocol.js";
 import type { PathOverlay, SectionPosition, Vec3 } from "./renderer.js";
 import { SECTION_VOLUME } from "./terrain.js";
+import { GHOST_NONE } from "./ghosts.js";
 
 export const MAX_BATCH_BYTES = 16 * 1024;
 export const MAX_SESSION_BYTES = 256;
@@ -12,6 +13,8 @@ const maxInventorySlots = 160;
 const maxPathPoints = 128;
 const pathScale = 256;
 const maxPathCoordinate = 30_000_000 * pathScale;
+const maxGhostUpdates = 64;
+const maxSparseGhosts = 2048;
 
 export interface Cursor {
   epoch: number;
@@ -98,6 +101,11 @@ export type SectionUpdate = {
   position: SectionPosition;
 } & ({ kind: "states"; states: Uint16Array } | { kind: "air" | "unloaded" });
 
+export interface GhostUpdate {
+  position: SectionPosition;
+  cells: Uint16Array | null;
+}
+
 export type TerrainBatch = Cursor & (
   { status: "waiting" | "unsupported"; paths?: never; entities?: never } |
   { status: "pack_mismatch"; protocol: Protocol; packProtocol: number; paths?: never; entities?: never } |
@@ -112,6 +120,7 @@ export type TerrainBatch = Cursor & (
   debug?: DebugInfo;
   control?: ControlInfo | null;
   chat?: ChatInfo;
+  ghosts?: GhostUpdate[];
 };
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -332,6 +341,43 @@ function decodeChat(value: unknown): ChatInfo {
   };
 }
 
+function decodeGhosts(value: unknown, view: DataView, offset: number): [GhostUpdate[], number] {
+  if (!Array.isArray(value) || value.length === 0 || value.length > maxGhostUpdates) return invalid();
+  const seen = new Set<string>();
+  const updates = value.map((entry): GhostUpdate => {
+    if (!Array.isArray(entry) || entry.length !== 4) return invalid();
+    const where = position(entry.slice(0, 3));
+    const key = where.join(",");
+    if (seen.has(key)) return invalid();
+    seen.add(key);
+    const count = integer(entry[3], 0, SECTION_VOLUME);
+    if (count === 0) return { position: where, cells: null };
+    const cells = new Uint16Array(SECTION_VOLUME).fill(GHOST_NONE);
+    if (count > maxSparseGhosts) {
+      if (view.byteLength - offset < SECTION_VOLUME * 2) return invalid();
+      let filled = 0;
+      for (let i = 0; i < SECTION_VOLUME; i++) {
+        cells[i] = view.getUint16(offset + i * 2, true);
+        if (cells[i] !== GHOST_NONE) filled++;
+      }
+      if (filled !== count) return invalid();
+      offset += SECTION_VOLUME * 2;
+    } else {
+      if (view.byteLength - offset < count * 4) return invalid();
+      let previous = -1;
+      for (let i = 0; i < count; i++, offset += 4) {
+        const index = view.getUint16(offset, true);
+        const state = view.getUint16(offset + 2, true);
+        if (index <= previous || index >= SECTION_VOLUME || state === GHOST_NONE) return invalid();
+        cells[index] = state;
+        previous = index;
+      }
+    }
+    return { position: where, cells };
+  });
+  return [updates, offset];
+}
+
 export function decodeLease(bytes: Uint8Array): string {
   const { lease } = json(bytes);
   if (typeof lease !== "string" || !/^(?:[0-9a-f]{2}){1,64}$/i.test(lease)) return invalid();
@@ -391,21 +437,27 @@ export function decodeBatch(bytes: Uint8Array): TerrainBatch {
     if (!Array.isArray(header.air)) return invalid();
     batch.air = header.air.map(id => unsigned(id, 65535));
   }
+  let offset = headerEnd;
   if (header.section !== undefined) {
     if (status !== "ready") return invalid();
     const section = object(header.section);
     const where = position(section.position);
     if (section.kind === "states") {
-      if (bytes.length - headerEnd !== SECTION_VOLUME * 2) return invalid();
+      if (bytes.length - offset < SECTION_VOLUME * 2) return invalid();
       const states = new Uint16Array(SECTION_VOLUME);
-      for (let i = 0; i < states.length; i++) states[i] = view.getUint16(headerEnd + i * 2, true);
+      for (let i = 0; i < states.length; i++) states[i] = view.getUint16(offset + i * 2, true);
+      offset += SECTION_VOLUME * 2;
       batch.section = { position: where, kind: "states", states };
-      return batch;
+    } else {
+      if (section.kind !== "air" && section.kind !== "unloaded") return invalid();
+      batch.section = { position: where, kind: section.kind };
     }
-    if (section.kind !== "air" && section.kind !== "unloaded") return invalid();
-    batch.section = { position: where, kind: section.kind };
   }
-  if (bytes.length !== headerEnd) return invalid();
+  if (header.ghosts !== undefined) {
+    if (status !== "ready") return invalid();
+    [batch.ghosts, offset] = decodeGhosts(header.ghosts, view, offset);
+  }
+  if (bytes.length !== offset) return invalid();
   return batch;
 }
 

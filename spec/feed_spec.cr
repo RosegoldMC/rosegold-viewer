@@ -195,6 +195,35 @@ private def viewer_respawn : Rosegold::Clientbound::Respawn
   )
 end
 
+private def viewer_ghosts(frame : ViewerFrame) : Array(Array(Int32))
+  frame.header["ghosts"].as_a.map(&.as_a.map(&.as_i))
+end
+
+private def viewer_ghost_cells(data : Bytes) : Array({Int32, Int32})
+  (0...data.size // 4).map do |i|
+    {IO::ByteFormat::LittleEndian.decode(UInt16, data[i * 4, 2]).to_i, IO::ByteFormat::LittleEndian.decode(UInt16, data[i * 4 + 2, 2]).to_i}
+  end
+end
+
+private def viewer_table_state(name : String, index : Int32) : Int32
+  table = JSON.parse(File.read("#{__DIR__}/../tools/states-26.3.json"))["blocks"].as_a
+  table.find!(&.[0].==(name))[1].as_i + index
+end
+
+private class UnboundedViewerGhosts
+  include Enumerable({Rosegold::Vec3i, String})
+
+  getter yielded = 0
+
+  def each(& : {Rosegold::Vec3i, String} ->) : Nil
+    loop do
+      @yielded += 1
+      raise "viewer kept reading after the ghost cap" if @yielded > 32_769
+      yield({Rosegold::Vec3i.new(@yielded % 32, @yielded // 1024, (@yielded // 32) % 32), "stone"})
+    end
+  end
+end
+
 describe RosegoldViewer::Feed do
   it "sends a detached HUD on changes and on a new epoch" do
     client = FeedSpecClient.new
@@ -304,6 +333,163 @@ describe RosegoldViewer::Feed do
     {% else %}
       first.header["hud"]["mining"].raw.should be_nil
     {% end %}
+  end
+
+  it "resolves ghost block states and sends them once, nearest section first" do
+    bot = Rosegold::Bot.new(FeedSpecClient.new)
+    feed = SpecFeed.new
+    feed.bind(bot)
+    feed.attach
+    first = viewer_frame(feed)
+    first.header["ghosts"]?.should be_nil
+    center = first.header["center"].as_a.map(&.as_i)
+
+    origin = Rosegold::Vec3i.new(center[0] * 16, center[1] * 16, center[2] * 16)
+    far = origin + Rosegold::Vec3i.new(-17, 0, 0)
+    blocks = [
+      {far, "stone"},
+      {origin + Rosegold::Vec3i.new(1, 2, 3), " minecraft:oak_stairs[ half=bottom , facing=east ] "},
+      {origin, "minecraft:oak_leaves[distance=7]"},
+      {origin + Rosegold::Vec3i.new(4, 0, 0), "no_such_block"},
+      {origin + Rosegold::Vec3i.new(5, 0, 0), "stone[bogus=1]"},
+      {origin + Rosegold::Vec3i.new(6, 0, 0), "oak_stairs[facing=up]"},
+      {origin + Rosegold::Vec3i.new(7, 0, 0), "oak_stairs[facing=east"},
+      {origin + Rosegold::Vec3i.new(8, 0, 0), "stone"},
+      {origin + Rosegold::Vec3i.new(8, 0, 0), "air"},
+      {origin + Rosegold::Vec3i.new(9, 0, 0), "chest[facing=east,type=single,waterlogged=false]"},
+    ]
+    feed.draw_ghosts(blocks).should eq(4)
+
+    frame = viewer_frame(feed, first)
+    frame.header["section"]?.should be_nil
+    near = center
+    left = [center[0] - 2, center[1], center[2]]
+    viewer_ghosts(frame).should eq([near + [3], left + [1]])
+    stairs = viewer_table_state("oak_stairs", 3 * 20 + 1 * 10 + 0 * 2 + 1)
+    leaves = viewer_table_state("oak_leaves", 6 * 4 + 1 * 2 + 1)
+    chest = viewer_table_state("chest", 3 * 6 + 0 * 2 + 1)
+    viewer_ghost_cells(frame.data).should eq([{0, leaves}, {9, chest}, {(2 << 8) | (3 << 4) | 1, stairs}, {15, viewer_state("stone").to_i}])
+
+    feed.pull(frame.epoch, frame.seq).should be_nil
+    feed.draw_ghosts(blocks).should eq(4)
+    feed.pull(frame.epoch, frame.seq).should be_nil
+
+    feed.draw_ghosts(blocks[1..2]).should eq(0)
+    moved = viewer_frame(feed, frame)
+    viewer_ghosts(moved).should eq([left + [0], near + [2]])
+    moved.data.size.should eq(8)
+
+    feed.clear_ghosts
+    cleared = viewer_frame(feed, moved)
+    viewer_ghosts(cleared).should eq([near + [0]])
+    feed.pull(cleared.epoch, cleared.seq).should be_nil
+  end
+
+  it "bounds ghost counts and readiness without changing earlier ghosts" do
+    client = FeedSpecClient.new
+    feed = SpecFeed.new
+    feed.draw_ghosts([{Rosegold::Vec3i::ORIGIN, "stone"}]).should be_nil
+    feed.bind(Rosegold::Bot.new(client))
+    feed.draw_ghosts([{Rosegold::Vec3i::ORIGIN, "stone"}]).should eq(0)
+
+    excessive = UnboundedViewerGhosts.new
+    feed.draw_ghosts(excessive).should be_nil
+    excessive.yielded.should eq(32_769)
+    feed.draw_ghosts((0...513).map { |i| {Rosegold::Vec3i.new(i * 16, 0, 0), "stone"} }).should be_nil
+    feed.draw_ghosts((0...512).map { |i| {Rosegold::Vec3i.new(i * 16, 0, 0), "stone"} }).should eq(0)
+    full = Hash(Rosegold::Vec3i, String).new
+    32.times { |x| 32.times { |y| 32.times { |z| full[Rosegold::Vec3i.new(x, y, z)] = "stone" } } }
+    feed.draw_ghosts(full).should eq(0)
+
+    respawning = [{Rosegold::Vec3i::ORIGIN, "stone"}].each.map do |entry|
+      client.receive(viewer_respawn)
+      client.resume_physics
+      entry
+    end
+    feed.draw_ghosts(respawning).should be_nil
+  end
+
+  it "delivers dense ghosts at browser cadence while terrain keeps refreshing, removals first" do
+    client = FeedSpecClient.new
+    bot = Rosegold::Bot.new(client)
+    world = bot.world
+    feed = SpecFeed.new
+    feed.bind(bot)
+    feed.attach
+    first = viewer_frame(feed)
+    cx, cy, cz = first.header["center"].as_a.map(&.as_i)
+    stone = viewer_state("stone")
+    (cx - 2..cx + 2).each do |x|
+      (cz - 2..cz + 2).each do |z|
+        world.load_chunk(viewer_chunk(world, x, z))
+        (cy - 2..cy + 2).each { |y| world.set_block_state(x * 16, y * 16, z * 16, stone) }
+      end
+    end
+
+    dense = Hash(Rosegold::Vec3i, String).new
+    16.times { |x| 16.times { |y| 16.times { |z| dense[Rosegold::Vec3i.new(cx * 16 + x, cy * 16 + y, cz * 16 + z)] = "glass" } } }
+    dense[Rosegold::Vec3i.new(cx * 16 + 40, cy * 16, cz * 16)] = "glass"
+    feed.draw_ghosts(dense).should eq(0)
+
+    frame = first
+    received = [] of Array(Int32)
+    terrain = 0
+    20.times do
+      feed.advance(60.milliseconds)
+      next unless bytes = feed.pull(frame.epoch, frame.seq)
+      bytes.size.should be <= RosegoldViewer::Feed::MAX_BATCH
+      frame = viewer_frame(bytes)
+      terrain += 1 if frame.header["section"]?
+      received.concat(viewer_ghosts(frame)) if frame.header["ghosts"]?
+    end
+    received.map(&.[3]).sort.should eq([1, 4096])
+    terrain.should be >= 15
+
+    feed.draw_ghosts([{Rosegold::Vec3i.new(cx * 16 + 1, cy * 16, cz * 16), "glass"}]).should eq(0)
+    feed.advance(60.milliseconds)
+    replaced = viewer_frame(feed, frame)
+    viewer_ghosts(replaced).should eq([[cx + 2, cy, cz, 0], [cx, cy, cz, 1]])
+  end
+
+  it "spreads dense ghost sections across bounded batches and resends them on a new stream" do
+    client = FeedSpecClient.new
+    bot = Rosegold::Bot.new(client)
+    world = bot.world
+    world.load_chunk(viewer_chunk(world, 0, 0))
+    world.set_block_state(0, 0, 0, viewer_state("stone"))
+    feed = SpecFeed.new
+    feed.bind(bot)
+    full = Hash(Rosegold::Vec3i, String).new
+    32.times { |x| 32.times { |y| 32.times { |z| full[Rosegold::Vec3i.new(x, y, z)] = "glass" } } }
+    feed.draw_ghosts(full).should eq(0)
+    feed.attach
+
+    sent = [] of Array(Int32)
+    bytes = feed.pull(0_u32, 0_u32).not_nil!
+    frame = viewer_frame(bytes)
+    loop do
+      bytes.size.should be <= RosegoldViewer::Feed::MAX_BATCH
+      if frame.header["ghosts"]?
+        updates = viewer_ghosts(frame)
+        updates.size.should eq(1)
+        updates.first[3].should eq(4096)
+        ghost_data = frame.header["section"]?.try(&.["kind"]) == "states" ? frame.data[8192..] : frame.data
+        ghost_data.size.should eq(8192)
+        IO::ByteFormat::LittleEndian.decode(UInt16, ghost_data[0, 2]).should eq(viewer_state("glass"))
+        sent.concat(updates)
+      end
+      break if sent.size == 8
+      feed.advance(10.milliseconds)
+      next_bytes = feed.pull(frame.epoch, frame.seq)
+      next unless next_bytes
+      bytes = next_bytes
+      frame = viewer_frame(bytes)
+    end
+    sent.map(&.[0, 3]).uniq.size.should eq(8)
+
+    resent = viewer_frame(feed)
+    resent.epoch.should_not eq(frame.epoch)
+    viewer_ghosts(resent).size.should eq(1)
   end
 
   it "coalesces path edits into detached fixed-point snapshots without pacing terrain" do

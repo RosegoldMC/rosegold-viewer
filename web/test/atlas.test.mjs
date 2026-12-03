@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { load } from "../scripts/load-for-test.mjs";
 
-const { loadAtlas, lookupInvisible, lookupModels, lookupNames, lookupTiles, lookupVariants, parseManifest } = load("atlas");
+const { loadAtlas, lookupInvisible, lookupModels, lookupNames, lookupOpaque, lookupTiles, lookupVariants, parseManifest } = load("atlas");
 
 const manifest = { protocol: 777, tileSize: 16, columns: 2, rows: 1, blocks: [{ min: 5, max: 6, faces: [0, 1, -1, -1, 0, 1] }] };
 
@@ -14,10 +14,10 @@ test("parses and looks up state ranges, rejecting malformed manifests", () => {
   assert.deepEqual(olderRest, currentRest);
   assert.deepEqual(tiles(6), [0, 1, -1, -1, 0, 1]);
   assert.equal(tiles(7), undefined);
-  const wide = parseManifest({ ...manifest, columns: 38, rows: 32,
-    blocks: [{ min: 5, max: 5, faces: Array(6).fill(1215) }] });
-  assert.deepEqual(lookupTiles(wide)(5), Array(6).fill(1215));
-  for (const bad of [{ ...manifest, protocol: 776 }, { ...manifest, columns: 39 }, { ...manifest, rows: 33 },
+  const wide = parseManifest({ ...manifest, columns: 64, rows: 64,
+    blocks: [{ min: 5, max: 5, faces: Array(6).fill(4095) }] });
+  assert.deepEqual(lookupTiles(wide)(5), Array(6).fill(4095));
+  for (const bad of [{ ...manifest, protocol: 776 }, { ...manifest, columns: 65 }, { ...manifest, rows: 65 },
     { ...manifest, blocks: [{ min: 1, max: 1, faces: [2, 0, 0, 0, 0, 0] }] },
     { ...manifest, blocks: [{ min: 1, max: 4, faces: Array(6).fill(0) }, { min: 4, max: 5, faces: Array(6).fill(0) }] }]) {
     assert.throws(() => parseManifest(bad));
@@ -88,14 +88,14 @@ test("item icons: strict names and in-range tiles, otherwise ignored without los
   assert.equal(parsed.itemIcons.get("stick"), 1);
   assert.equal(parseManifest(manifest).itemIcons, undefined);
   assert.equal(lookupTiles(parsed)(5)[1], 1);
-  const many = Object.fromEntries(Array.from({ length: 1025 }, (_, i) => [`i${i}`, 0]));
+  const many = Object.fromEntries(Array.from({ length: 2049 }, (_, i) => [`i${i}`, 0]));
   for (const bad of [{ Stick: 0 }, { "a-b": 0 }, { "": 0 }, { ["a".repeat(65)]: 0 }, { stick: 2 }, { stick: -1 }, { stick: 0.5 }, { stick: "0" }, [0], "x", many]) {
     const result = parseManifest({ ...manifest, itemIcons: bad });
     assert.equal(result.itemIcons, undefined);
     assert.equal(result.ranges.length, 1);
   }
-  const max = Object.fromEntries(Array.from({ length: 1024 }, (_, i) => [`i${i}`, 1]));
-  assert.equal(parseManifest({ ...manifest, itemIcons: max }).itemIcons.size, 1024);
+  const max = Object.fromEntries(Array.from({ length: 2048 }, (_, i) => [`i${i}`, 1]));
+  assert.equal(parseManifest({ ...manifest, itemIcons: max }).itemIcons.size, 2048);
   assert.equal(parseManifest({ ...manifest, columns: 32, rows: 32 }).columns, 32);
 });
 
@@ -189,20 +189,73 @@ test("loads local scene models alongside textures and preserves old pack terrain
   assert.deepEqual(atlas.tilesFor(5), manifest.blocks[0].faces);
 });
 
+test("loads extended mesh variants and texture bindings without truncating them", async () => {
+  const faces = [0, 0, 0, 0, 0, 0, 1];
+  const json = { ...manifest, models: {
+    quads: [[quad[0], quad[1], 6, 0]], variants: Array(301).fill([true, [0]]),
+  }, blocks: [{ min: 7, max: 7, model: "mesh", variant: 300, faces }] };
+  const atlas = await loadAtlas(deps({ json }));
+  assert.equal(atlas.variantFor(7), 300);
+  assert.equal(atlas.meshes[300].quads[0].face, 6);
+  assert.deepEqual(atlas.tilesFor(7), faces);
+});
+
+test("verified full opaque meshes cull neighbors without changing old manifests or partial shapes", async () => {
+  const corners = [
+    [1, 1, 1, 1, 0, 1, 1, 0, 0, 1, 1, 0], [0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1],
+    [0, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0], [0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 1],
+    [0, 1, 1, 0, 0, 1, 1, 0, 1, 1, 1, 1], [1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0],
+  ];
+  const quads = corners.map((xyz, side) => [xyz, [0, 0, 0, 1, 1, 1, 1, 0], side, side]);
+  const block = { min: 2, max: 2, faces: Array(6).fill(0), model: "mesh", variant: 0, opaque: true };
+  const json = { ...manifest, models: { quads, variants: [[false, [0, 1, 2, 3, 4, 5]]] }, blocks: [
+    { min: 1, max: 1, faces: Array(6).fill(0) }, block,
+    { ...block, min: 3, max: 3, opaque: undefined },
+    { min: 4, max: 4, faces: Array(6).fill(0), model: "stairs" },
+  ] };
+  const atlas = await loadAtlas(deps({ json }));
+  assert.equal(atlas.opaqueFor(2), true);
+  for (const state of [0, 1, 3, 4, -1, 65536, 1.5]) assert.equal(atlas.opaqueFor(state), false);
+  assert.equal(lookupOpaque(parseManifest(manifest))(5), false);
+  const { Terrain, VERTEX_STRIDE, cellIndex } = load("terrain");
+  const world = new Terrain([0]);
+  world.setTextures(atlas);
+  const states = new Uint16Array(4096);
+  states[cellIndex(1, 1, 1)] = 2;
+  states[cellIndex(2, 1, 1)] = 1;
+  world.replaceSection([0, 0, 0], states);
+  assert.equal(world.opaqueAt(1, 1, 1), true);
+  assert.equal(world.opaqueAt(2, 1, 1), true);
+  assert.equal(world.mesh([0, 0, 0]).length / (6 * VERTEX_STRIDE), 10);
+  for (const partial of [3, 4]) {
+    states[cellIndex(2, 1, 1)] = partial;
+    world.replaceSection([0, 0, 0], states);
+    assert.equal(world.opaqueAt(2, 1, 1), false);
+  }
+  for (const opaque of [null, 1, "true"]) {
+    assert.throws(() => parseManifest({ ...json, blocks: [{ ...block, opaque }] }), /opacity/);
+  }
+  for (const variants of [[[true, [0, 1, 2, 3, 4, 5]]], [[false, [0]]], [[false, []]]]) {
+    assert.throws(() => parseManifest({ ...json, models: { quads, variants } }), /opacity/);
+  }
+  assert.throws(() => parseManifest({ ...json, blocks: [{ ...block, model: "stairs" }] }), /opacity/);
+});
+
 test("rejects oversized or malformed local meshes and broken face bindings", () => {
   const invalid = [
     { ...meshPack, models: undefined },
     { ...meshPack, blocks: [{ ...meshPack.blocks[0], variant: undefined }] },
     { ...meshPack, blocks: [{ ...meshPack.blocks[0], faces: Array(6).fill(-1) }] },
     ...[
-      { quads: Array(1025).fill(quad) },
+      { quads: Array(16385).fill(quad) },
       { quads: [[quad[0].slice(1), ...quad.slice(1)]] },
       { quads: [[[Infinity, ...quad[0].slice(1)], ...quad.slice(1)]] },
       { quads: [[quad[0], [NaN, ...quad[1].slice(1)], 1, 0]] },
+      { quads: [[quad[0], quad[1], 16, 0]] },
       { quads: [[quad[0], quad[1], 6, 0]] },
       { quads: [[quad[0], quad[1], 1, 1]] },
-      { variants: Array(257).fill([true, [0]]) },
-      { variants: [[true, Array(49).fill(0)]] },
+      { variants: Array(8193).fill([true, [0]]) },
+      { variants: [[true, Array(65).fill(0)]] },
       { variants: [[true, [1]]] },
       { variants: [["true", [0]]] },
     ].map(bad => ({ ...meshPack, models: { ...meshPack.models, ...bad } })),

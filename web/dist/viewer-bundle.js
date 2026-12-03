@@ -3849,30 +3849,32 @@ exports.lookupNames = lookupNames;
 exports.lookupInvisible = lookupInvisible;
 exports.lookupTiles = lookupTiles;
 exports.lookupModels = lookupModels;
+exports.lookupOpaque = lookupOpaque;
 exports.lookupVariants = lookupVariants;
 exports.loadAtlas = loadAtlas;
 const protocol_js_1 = require("./protocol.js");
 const liquid_js_1 = require("./liquid.js");
 const pack_source_js_1 = require("./pack-source.js");
 exports.TILE_SIZE = 16;
-exports.MAX_COLUMNS = 38;
-exports.MAX_ROWS = 32;
+exports.MAX_COLUMNS = 64;
+exports.MAX_ROWS = 64;
 exports.MAX_PNG_BYTES = 1024 * 1024;
-exports.MAX_JSON_BYTES = 256 * 1024;
-exports.MAX_RANGES = 8192;
-exports.MAX_ITEM_ICONS = 1024;
+exports.MAX_JSON_BYTES = 4 * 1024 * 1024;
+exports.MAX_RANGES = 65536;
+exports.MAX_ITEM_ICONS = 2048;
 exports.MAX_ITEM_BLOCKS = 1024;
 exports.NO_TILE = -1;
 exports.BREAK_STAGES = 10;
 const MODEL_VARIANT_MAX = {
     leaves: 0, cross: 0, crop: 0, glass: 0,
     fence: 15, pane: 15, bars: 15, composter: 8, lantern: 1, torch: 0, rail: 9, stairs: 39, water: 15, lava: 15,
-    mesh: 255,
+    mesh: 8191,
 };
 const MODELS = Object.keys(MODEL_VARIANT_MAX);
 const LEGACY_MESHES = new Set(["slab", "wall", "lily_pad", "campfire", "hopper", "chest", "trapdoor"]);
-const MAX_MESH_QUADS = 1024;
-const MAX_QUADS_PER_VARIANT = 48;
+const MAX_MESH_QUADS = 16384;
+const MAX_QUADS_PER_VARIANT = 64;
+const MAX_MESH_TEXTURES = 16;
 function isInt(value, min, max) {
     return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
 }
@@ -3890,13 +3892,14 @@ function parseManifest(value) {
     const ranges = [];
     const legacy = new Set();
     for (const block of blocks) {
-        const { min, max, faces, model, variant } = (block ?? {});
+        const { min, max, faces, model, variant, opaque } = (block ?? {});
         if (!isInt(min, 0, 65535) || !isInt(max, min, 65535))
             throw new Error("Invalid atlas state range");
-        if (!Array.isArray(faces) || faces.length !== 6 || !faces.every(tile => isInt(tile, exports.NO_TILE, columns * rows - 1))) {
+        if (!Array.isArray(faces) || faces.length < 6 || faces.length > (model === "mesh" ? MAX_MESH_TEXTURES : 6)
+            || !faces.every(tile => isInt(tile, exports.NO_TILE, columns * rows - 1))) {
             throw new Error("Invalid atlas faces");
         }
-        const range = { min, max, faces: faces };
+        const range = { min, max, faces };
         if (typeof model === "string" && LEGACY_MESHES.has(model)) {
             legacy.add(range);
         }
@@ -3913,9 +3916,15 @@ function parseManifest(value) {
             }
             if (range.model === "mesh") {
                 const mesh = range.variant === undefined ? undefined : meshes?.[range.variant];
-                if (!mesh || mesh.quads.some(quad => range.faces[quad.face] === exports.NO_TILE))
+                if (!mesh || mesh.quads.some(quad => (range.faces[quad.face] ?? exports.NO_TILE) === exports.NO_TILE))
                     throw new Error("Invalid atlas mesh binding");
             }
+        }
+        if (opaque !== undefined) {
+            if (typeof opaque !== "boolean" || range.model !== "mesh"
+                || (opaque && !isFullOpaqueMesh(meshes[range.variant])))
+                throw new Error("Invalid atlas mesh opacity");
+            range.opaque = opaque;
         }
         ranges.push(range);
     }
@@ -3940,7 +3949,7 @@ function parseMeshes(value) {
         if (!Array.isArray(quad) || quad.length !== 4)
             throw new Error("Invalid atlas quad");
         const [corners, uv, face, boundary] = quad;
-        if (!vector(corners, 12, -2, 3) || !vector(uv, 8, 0, 1) || !isInt(face, 0, 5)
+        if (!vector(corners, 12, -2, 3) || !vector(uv, 8, 0, 1) || !isInt(face, 0, MAX_MESH_TEXTURES - 1)
             || (boundary !== null && (!isInt(boundary, 0, 5) || !corners.every((coordinate, i) => i % 3 !== (boundary >> 1) || coordinate === 1 - boundary % 2))))
             throw new Error("Invalid atlas quad");
         return { corners, uv, face, boundary: boundary ?? undefined };
@@ -3954,6 +3963,12 @@ function parseMeshes(value) {
             throw new Error("Invalid atlas mesh variant");
         return { cutout, quads: ids.map(id => faces[id]) };
     });
+}
+function isFullOpaqueMesh(mesh) {
+    return !mesh.cutout && mesh.quads.length === 6 && new Set(mesh.quads.map(quad => quad.boundary)).size === 6
+        && mesh.quads.every(({ corners, boundary }) => boundary !== undefined
+            && corners.every(coordinate => coordinate === 0 || coordinate === 1)
+            && new Set(Array.from({ length: 4 }, (_, vertex) => corners.slice(vertex * 3, vertex * 3 + 3).join(","))).size === 4);
 }
 function parseRegistry(value) {
     const { max, blocks } = (value ?? {});
@@ -4098,8 +4113,16 @@ function lookupModels(manifest) {
         return code ? MODELS[code - 1] : undefined;
     };
 }
+function lookupOpaque(manifest) {
+    const opaque = new Uint8Array(65536);
+    for (const { min, max, opaque: solid } of manifest.ranges) {
+        if (solid)
+            opaque.fill(1, min, max + 1);
+    }
+    return state => Number.isInteger(state) && opaque[state] === 1;
+}
 function lookupVariants(manifest) {
-    const variants = new Uint8Array(65536);
+    const variants = new Uint16Array(65536);
     for (const { min, max, faces, model, variant } of manifest.ranges) {
         if (!model || !variant || (model !== "mesh" && faces.includes(exports.NO_TILE)))
             continue;
@@ -4135,7 +4158,7 @@ async function loadAtlas(deps) {
         throw new Error("Atlas image does not match its manifest");
     }
     return { protocol: manifest.protocol, image, columns: manifest.columns, rows: manifest.rows, breakStages: manifest.breakStages, itemIcons: manifest.itemIcons, itemBlocks: manifest.itemBlocks,
-        animations: manifest.animations, meshes: manifest.meshes, tilesFor: lookupTiles(manifest), modelFor: lookupModels(manifest), variantFor: lookupVariants(manifest),
+        animations: manifest.animations, meshes: manifest.meshes, tilesFor: lookupTiles(manifest), modelFor: lookupModels(manifest), variantFor: lookupVariants(manifest), opaqueFor: lookupOpaque(manifest),
         ...registryLookups(manifest) };
 }
 function registryLookups(manifest) {
@@ -4498,13 +4521,14 @@ class Terrain {
         return this.isOpaque(this.stateAt(x, y, z));
     }
     isOpaque(state) {
-        return state !== undefined && !this.air.has(state) && this.textures?.modelFor?.(state) === undefined;
+        return state !== undefined && !this.air.has(state)
+            && (this.textures?.modelFor?.(state) === undefined || this.textures?.opaqueFor?.(state) === true);
     }
     hides(model, adjacent, face, state, variant) {
         if (adjacent === undefined || this.air.has(adjacent))
             return false;
         const adjacentModel = this.textures?.modelFor?.(adjacent);
-        if (adjacentModel === undefined)
+        if (this.isOpaque(adjacent))
             return true;
         if (adjacentModel !== model)
             return false;

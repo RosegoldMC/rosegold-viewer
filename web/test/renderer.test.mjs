@@ -346,6 +346,11 @@ test("crack overlay needs an opaque target and ignores non-opaque neighbors", t 
   renderer.setBreaking({ position: [2, 1, 1], stage: 2 });
   assert.equal(scene.draw().filter(d => d[7] === true).length, 0, "leaves target gets no cube overlay");
   assert.equal(seen.at(-1), false);
+  renderer.setAtlas({ ...atlas, modelFor: s => s === 1 ? "mesh" : models[s], opaqueFor: s => s === 1 });
+  renderer.setBreaking({ position: [1, 1, 1], stage: 2 });
+  assert.equal(scene.draw().find(d => d[7] === true)[2], 36, "verified opaque mesh gets the crack overlay");
+  renderer.setAtlas({ ...atlas, modelFor: () => "mesh", opaqueFor: () => true });
+  assert.equal(scene.draw().find(d => d[7] === true)[2], 30, "opaque mesh neighbor hides the shared crack face");
   renderer.dispose();
 });
 

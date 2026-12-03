@@ -1,5 +1,7 @@
 require "json"
+require "./item_models"
 require "./scene_models"
+require "./special_blocks"
 require "./terrain_rules"
 
 module PackBuilder::Terrain
@@ -9,15 +11,14 @@ module PackBuilder::Terrain
   alias Faces = Array(Int32)
   alias Animation = Array(Tuple(Int32, Int32))
   TILE         = 16
-  MAX_ROWS     = 32
-  MAX_COLUMNS  = 38
+  MAX_ROWS     = 64
+  MAX_COLUMNS  = 64
   MAX_TILES    = MAX_ROWS * MAX_COLUMNS
-  MAX_ITEMS    = 1024
+  MAX_ICONS    = 2048
+  MAX_CUBES    = 1024
   NAME         = /\A[a-z0-9_]{1,64}\z/
-  RESOURCE     = /\A(?:minecraft:)?(?:block|item)\/[a-z0-9_-]+(?:\/[a-z0-9_-]+)*\z/
   FLUIDS       = {"water", "lava"}
   SCENE_BLOCKS = %w(stone_brick_slab spruce_slab stone_brick_wall lily_pad campfire hopper chest spruce_trapdoor)
-  SCENE_CUTOUT = %w(lily_pad campfire hopper spruce_trapdoor)
   PREFERRED    = %w(wheat_seeds bread wheat carrot potato beetroot beetroot_seeds melon_seeds pumpkin_seeds porkchop beef mutton chicken feather
     melon_slice sugar_cane torch composter rail lantern bone_meal apple stick bucket water_bucket lava_bucket redstone string coal iron_ingot
     gold_ingot diamond emerald bow arrow shield fishing_rod shears flint_and_steel elytra)
@@ -41,7 +42,7 @@ module PackBuilder::Terrain
     end
   end
 
-  record TileRange, min : Int32, max : Int32, faces : Faces, model : String?, variant : Int32? do
+  record TileRange, min : Int32, max : Int32, faces : Faces, model : String?, variant : Int32?, opaque : Bool do
     def to_json(json : JSON::Builder)
       json.object do
         json.field "min", min
@@ -49,11 +50,12 @@ module PackBuilder::Terrain
         json.field "faces", faces
         json.field "model", model if model
         json.field "variant", variant if variant
+        json.field "opaque", true if opaque
       end
     end
   end
 
-  record Material, faces : Faces, model : String?, variant : Int32?
+  record Material, faces : Faces, model : String?, variant : Int32?, opaque : Bool
 
   class Atlas
     getter meshes = SceneModels::Table.new
@@ -62,6 +64,7 @@ module PackBuilder::Terrain
     @indices = {} of String => Int32
 
     def add(images : Array(Image)) : Faces?
+      return [] of Int32 if images.empty?
       pixels = images.map { |image| String.new(image.pixels) }
       return if @indices.size + pixels.uniq.count { |p| !@indices.has_key?(p) } > MAX_TILES
       pixels.map_with_index do |key, i|
@@ -72,15 +75,15 @@ module PackBuilder::Terrain
       end
     end
 
-    def put(state : Int32, faces : Faces, model : String? = nil, variant : Int32? = nil)
-      @blocks[state] = Material.new(faces, model, variant)
+    def put(state : Int32, faces : Faces, model : String? = nil, variant : Int32? = nil, opaque : Bool = false)
+      @blocks[state] = Material.new(faces, model, variant, opaque)
     end
 
-    def put_mesh(state : Int32, images : Array(Image), cutout : Bool, quads : Array(SceneModels::Quad)) : Bool
+    def put_mesh(state : Int32, images : Array(Image), cutout : Bool, quads : Array(SceneModels::Quad), opaque : Bool = false) : Bool
       indices = nil
       variant = @meshes.add?(cutout, quads) { !!(indices = add(images)) }
       if variant && (faces = indices)
-        put(state, faces + Array.new(6 - faces.size, faces.first? || -1), "mesh", variant)
+        put(state, faces + Array.new(Math.max(0, 6 - faces.size), faces.first? || -1), "mesh", variant, opaque)
         return true
       end
       false
@@ -90,10 +93,10 @@ module PackBuilder::Terrain
       ranges = [] of TileRange
       @blocks.keys.sort!.each do |state|
         material = @blocks[state]
-        if (last = ranges.last?) && last.max == state - 1 && last.faces == material.faces && last.model == material.model && last.variant == material.variant
-          ranges[-1] = TileRange.new(last.min, state, last.faces, last.model, last.variant)
+        if (last = ranges.last?) && last.max == state - 1 && last.faces == material.faces && last.model == material.model && last.variant == material.variant && last.opaque == material.opaque
+          ranges[-1] = TileRange.new(last.min, state, last.faces, last.model, last.variant, last.opaque)
         else
-          ranges << TileRange.new(state, state, material.faces, material.model, material.variant)
+          ranges << TileRange.new(state, state, material.faces, material.model, material.variant, material.opaque)
         end
       end
       ranges
@@ -104,19 +107,14 @@ module PackBuilder::Terrain
     "#{ASSETS}textures/#{name}.png"
   end
 
-  private def self.resource(value : JSON::Any?) : String?
-    if (name = value.try(&.as_s?)) && name.bytesize <= 256 && RESOURCE.matches?(name)
-      name.lchop("minecraft:")
-    end
-  end
-
   private def self.cutout(image : Image) : Bool
     lo, hi = image.alpha_extrema
     lo < 128 <= hi
   end
 
-  private def self.sprite(assets : Layers, name : String, animated : Bool = false, & : Image -> Bool) : Image?
-    assets.texture_layers(texture_path(name)) do |image, meta, _layer|
+  private def self.sprite(assets : Layers, name : String, animated : Bool = false, overlay_only : Bool = false, & : Image -> Bool) : Image?
+    assets.texture_layers(texture_path(name)) do |image, meta, layer|
+      next if overlay_only && layer != assets.overlay
       width = image.width
       next unless width.in?(16, 32, 64) && image.height >= width && (image.height % width).zero?
       next if !animated && (meta.has_key?("animation") || image.height != width)
@@ -126,12 +124,23 @@ module PackBuilder::Terrain
     nil
   end
 
-  private def self.sprite(assets : Layers, name : String, animated : Bool = false) : Image?
-    sprite(assets, name, animated) { true }
+  private def self.sprite(assets : Layers, name : String, animated : Bool = false, overlay_only : Bool = false) : Image?
+    sprite(assets, name, animated, overlay_only) { true }
   end
 
   private def self.foliage(tile : Image) : Image
     Rules.multiply(tile, {145_u8, 189_u8, 89_u8, 255_u8})
+  end
+
+  private def self.water_tint(tile : Image) : Image
+    result = Image.new(tile.width, tile.height)
+    tile.height.times do |y|
+      tile.width.times do |x|
+        r, g, b, a = tile.pixel(x, y)
+        result.set_pixel(x, y, {(r * 0.247).to_u8, (g * 0.463).to_u8, (b * 0.894).to_u8, a})
+      end
+    end
+    result
   end
 
   private def self.authored_tile(assets : Layers, name : String, model : String?) : Image?
@@ -251,6 +260,7 @@ module PackBuilder::Terrain
 
   private def self.scene(assets : Layers, atlas : Atlas, blocks : Array(Block))
     supported = blocks.select { |block| SCENE_BLOCKS.includes?(block.name) }
+    supported += blocks.select { |block| block.name.ends_with?("_slab") && !SCENE_BLOCKS.includes?(block.name) }
     if chest = supported.find { |block| block.name == "chest" }
       chests(assets, atlas, chest)
     end
@@ -261,24 +271,28 @@ module PackBuilder::Terrain
     if assets.overlay
       atlas.meshes.limit_overlay_growth
       rejected = scene_layer(assets, atlas, supported)
+      atlas.meshes.finish_overlay
     end
     unless atlas.meshes.variants.empty?
       puts "Scene models: #{atlas.meshes.variants.size} variants; #{rejected} overlay states kept their fallback."
     end
   end
 
-  private def self.scene_layer(assets : Layers, atlas : Atlas, blocks : Array(Block)) : Int32
-    sources = SceneModels::Sources.new(assets)
+  private def self.scene_layer(assets : Layers, atlas : Atlas, blocks : Array(Block), invisible : Set(Int32)? = nil,
+                               states : Set(Int32)? = nil, opaque : Set(Int32)? = nil, layered : Bool = false) : Int32
+    missing_only = !invisible.nil?
+    sources = SceneModels::Sources.new(missing_only && !layered ? assets.jar : assets, infer_boundary: !missing_only)
     cubes = CubeModels::Sources.new(assets)
-    textures = {} of Tuple(String, Bool) => Image?
+    textures = {} of Tuple(String, Int32) => Image?
+    texture_overrides = Set(Tuple(String, Int32)).new
     rejected = 0
     blocks.each do |block|
       state_data = sources.blockstate(block.name)
       tint = block.name == "lily_pad"
-      cutout = SCENE_CUTOUT.includes?(block.name)
       block.states do |state, props|
+        next if invisible && (invisible.includes?(state) || (states ? !states.includes?(state) : atlas.blocks.has_key?(state)))
         begin
-          if props["type"]? == "double"
+          if !missing_only && props["type"]? == "double"
             tiles = cubes.state_faces(cubes.selectors(block.name), props)
             if indices = atlas.add(tiles)
               atlas.put(state, indices)
@@ -287,15 +301,52 @@ module PackBuilder::Terrain
             end
             next
           end
+          if missing_only && block.name == "pitcher_crop" && props["half"]? == "upper" && props["age"]?.in?("0", "1", "2")
+            atlas.put_mesh(state, [] of Image, false, [] of SceneModels::Quad)
+            next
+          end
           quads, names = sources.parts(state_data, props)
-          images = names.compact_map do |name|
-            key = {name, tint}
-            textures.fetch(key) do
-              tile = sprite(assets, name, true)
-              textures[key] = tile && tint ? Rules.multiply(tile, {32_u8, 128_u8, 48_u8, 255_u8}) : tile
+          overridden = if layered && block.name.ends_with?(/_(bed|sign)$/)
+                         modern_override?(assets, block.name, state_data, props)
+                       else
+                         !layered || sources.overridden?(block.name, state_data, props)
+                       end
+          images = names.compact_map do |reference|
+            name = reference.lchop("@")
+            water = block.name == "water_cauldron" && name == "block/water_still" && reference.starts_with?("@")
+            power = block.name == "redstone_wire" && name.in?("block/redstone_dust_dot", "block/redstone_dust_line0", "block/redstone_dust_line1") ? props["power"].to_i : nil
+            key = {reference, power || (water ? -3 : tint ? -2 : -1)}
+            image = textures.fetch(key) do
+              tile = sprite(assets, name, true, overlay_only: true) if layered
+              texture_overrides << key if tile
+              tile ||= sprite(assets, name, true)
+              if tile && water
+                tile = water_tint(tile)
+              elsif tile && tint
+                tile = Rules.multiply(tile, {32_u8, 128_u8, 48_u8, 255_u8})
+              elsif tile && power
+                red = power == 0 ? 0.3 : power / 25.0 + 0.4
+                green = Math.max(0.0, (power / 15.0) ** 2 * 0.7 - 0.5)
+                tile = Rules.multiply(tile, {(red * 255).to_u8, (green * 255).to_u8, 0_u8, 255_u8})
+              elsif tile && reference.starts_with?("@")
+                tile = foliage(tile)
+              end
+              textures[key] = tile
+            end
+            overridden ||= texture_overrides.includes?(key)
+            image
+          end
+          next unless overridden
+          next if missing_only && names.empty? && !state_data.has_key?("multipart")
+          alpha = images.any? { |image| cutout(image) }
+          solid = false
+          if opaque.try(&.includes?(state)) && images.all? { |image| image.alpha_extrema[0] >= 128 }
+            if sides = SceneModels.full_cube_sides(quads)
+              solid = true
+              quads = quads.map_with_index { |(xyz, uv, slot, _), i| {xyz, uv, slot, sides[i].as(Int32?)} }
             end
           end
-          rejected += 1 unless images.size == names.size && atlas.put_mesh(state, images, cutout, quads)
+          rejected += 1 unless images.size == names.size && atlas.put_mesh(state, images, alpha, quads, solid)
         rescue SceneModels::Unsupported
           rejected += 1
         end
@@ -304,6 +355,37 @@ module PackBuilder::Terrain
       next
     end
     rejected
+  end
+
+  private def self.modern_override?(assets : Layers, name : String, data : Hash(String, JSON::Any), props : Props) : Bool
+    overlay = assets.overlay || return false
+    path = "#{ASSETS}blockstates/#{name}.json"
+    return true if overlay.entries.has_key?(path) && !assets.skipped.includes?({overlay.label, path})
+    SceneModels.entries(data, props).any? do |entry|
+      model = CubeModels.resource(entry["model"]?)
+      16.times.any? do
+        next false unless model
+        path = "#{ASSETS}models/#{model}.json"
+        geometry = assets.object(path)
+        overridden = overlay.entries.has_key?(path) && !assets.skipped.includes?({overlay.label, path})
+        model = geometry.try(&.["parent"]?).try { |parent| CubeModels.resource(parent) }
+        overridden
+      end
+    end
+  end
+
+  private def self.special(assets : Layers, atlas : Atlas, blocks : Array(Block), invisible : Set(Int32), *, legacy_overlay : Bool = false) : Nil
+    source = SpecialBlocks.new(assets)
+    blocks.each do |block|
+      next if legacy_overlay && !block.name.ends_with?(/_(bed|sign)$/)
+      block.states do |state, props|
+        next if invisible.includes?(state) || (!legacy_overlay && atlas.blocks.has_key?(state))
+        if material = source.material(block.name, props, legacy_overlay: legacy_overlay)
+          quads, images = material
+          atlas.put_mesh(state, images, images.any? { |image| cutout(image) }, quads)
+        end
+      end
+    end
   end
 
   private def self.fluid_frames(assets : Layers, texture : String) : Frames?
@@ -365,6 +447,7 @@ module PackBuilder::Terrain
 
   private def self.exact(assets : Layers, atlas : Atlas, blocks : Array(Block), registry : JSON::Any) : Hash(String, Int32)
     sources = CubeModels::Sources.new(assets)
+    vanilla = CubeModels::Sources.new(Layers.new(assets.jar)) if assets.overlay
     opaque = Set(Int32).new
     registry["opaque"].as_a.each { |entry| opaque.concat(entry[0].as_i..entry[1].as_i) }
     stats = Hash(String, Int32).new(0)
@@ -373,11 +456,15 @@ module PackBuilder::Terrain
       block.states { |state, props| eligible << {state, props} if opaque.includes?(state) && !atlas.blocks.has_key?(state) }
       next if eligible.empty?
       begin
-        selectors = sources.selectors(block.name)
-        images = eligible.flat_map { |_, props| sources.state_faces(selectors, props) }
+        images = cube_tiles(sources, block.name, eligible)
       rescue ex : CubeModels::Unsupported
-        stats[ex.message || "unsupported cube"] += 1
-        next
+        begin
+          raise ex unless vanilla
+          images = cube_tiles(vanilla, block.name, eligible)
+        rescue fallback : CubeModels::Unsupported
+          stats[fallback.message || "unsupported cube"] += 1
+          next
+        end
       end
       if indices = atlas.add(images)
         eligible.each_with_index { |(state, _), i| atlas.put(state, indices[i * 6, 6]) }
@@ -390,41 +477,16 @@ module PackBuilder::Terrain
     stats
   end
 
-  private def self.item_sprite(assets : Layers, name : String) : Image?
-    model = assets.object("#{ASSETS}items/#{name}.json").try(&.["model"]?)
-    reference = nil
-    8.times do
-      break unless model && model.as_h?
-      case model["type"]?.try(&.as_s?).try(&.lchop("minecraft:"))
-      when "model"
-        reference = resource(model["model"]?)
-        break
-      when "select", "range_dispatch"
-        model = model["fallback"]?
-      when "condition"
-        model = model["on_false"]?
-      else
-        break
-      end
-    end
-    return unless reference && reference.starts_with?("item/")
-    seen = Set(String).new
-    layers = {} of String => JSON::Any
-    until reference.in?("item/generated", "item/handheld", "item/handheld_rod")
-      return if seen.size >= 16 || !seen.add?(reference)
-      geometry = assets.object("#{ASSETS}models/#{reference}.json")
-      return unless geometry && !geometry.has_key?("elements")
-      if raw = geometry["textures"]?
-        textures = raw.as_h? || return nil
-        layers = textures.merge(layers)
-      end
-      reference = resource(geometry["parent"]?) || return nil
-    end
+  private def self.cube_tiles(sources : CubeModels::Sources, name : String, states : Array(Tuple(Int32, Props))) : Array(Image)
+    selectors = sources.selectors(name)
+    states.flat_map { |_, props| sources.state_faces(selectors, props) }
+  end
+
+  private def self.item_sprite(assets : Layers, names : Array(String)?, animated : Bool = false) : Image?
+    return unless names
     result = nil
-    5.times do |i|
-      value = layers["layer#{i}"]? || break
-      tex = resource(value) || return nil
-      tile = sprite(assets, tex) || return nil
+    names.each do |name|
+      tile = sprite(assets, name, animated) || return nil
       if current = result
         current.composite(tile)
       else
@@ -434,15 +496,24 @@ module PackBuilder::Terrain
     result
   end
 
+  private def self.shield_icon(assets : Layers) : Image?
+    source = assets.image(texture_path("entity/shield/shield_base_nopattern")) { |image| image.width == 64 && image.height == 64 }
+    return unless source
+    icon = Image.new(TILE, TILE)
+    icon.paste(source.crop(1, 1, 12, 22).resize(8, 14), 4, 1)
+    icon
+  end
+
   private def self.items(assets : Layers, atlas : Atlas, blocks : Array(Block))
     prefix = "#{ASSETS}items/"
     names = assets.jar.entries.keys.compact_map do |path|
       if path.starts_with?(prefix) && path.ends_with?(".json")
         name = path.lchop(prefix).rchop(".json")
-        name if NAME.matches?(name)
+        name if name != "air" && NAME.matches?(name)
       end
     end.to_set
     cubes = {} of String => Faces
+    previews = {} of String => Int32
     icons = {} of String => Int32
     omitted = 0
     blocks.each do |block|
@@ -450,13 +521,25 @@ module PackBuilder::Terrain
       defaults = block.props.to_h do |key, vals|
         {key, key == "axis" ? "y" : vals.includes?("false") ? "false" : vals[0]}
       end
-      state = block.start
-      block.states { |sid, props| state = sid if props == defaults }
-      if (terrain = atlas.blocks[state]?) && terrain.model.nil? && cubes.size < MAX_ITEMS
-        cubes[block.name] = terrain.faces
+      terrain = nil
+      block.states do |sid, props|
+        next unless (material = atlas.blocks[sid]?) && material.faces.any? { |tile| tile >= 0 }
+        terrain = material if terrain.nil? || props == defaults
+      end
+      if terrain
+        if terrain.model.nil? && cubes.size < MAX_CUBES
+          cubes[block.name] = terrain.faces
+        elsif (tile = terrain.faces.first?) && tile >= 0
+          previews[block.name] = tile
+        end
       end
     end
     overlay = assets.overlay
+    vanilla = Layers.new(assets.jar) if overlay
+    sprites = ItemModels::Sources.new(assets, allow_preview: false)
+    vanilla_sprites = ItemModels::Sources.new(vanilla, allow_preview: false) if vanilla
+    models = ItemModels::Sources.new(assets)
+    vanilla_models = ItemModels::Sources.new(vanilla) if vanilla
     names.to_a.sort_by do |name|
       if i = PREFERRED.index(name)
         {0, i, name}
@@ -469,22 +552,32 @@ module PackBuilder::Terrain
         {cubes.has_key?(name) ? 4 : 3, 0, name}
       end
     end.each do |name|
-      tile = item_sprite(assets, name)
+      tile = item_sprite(assets, sprites.textures(name))
       if !tile && overlay && overlay.entries.has_key?(texture_path("item/" + name)) &&
          !overlay.entries.has_key?("#{ASSETS}items/#{name}.json") && !overlay.entries.has_key?("#{ASSETS}models/item/#{name}.json")
         tile = sprite(assets, "item/" + name)
       end
+      tile ||= item_sprite(vanilla, vanilla_sprites.textures(name)) if vanilla && vanilla_sprites
+      tile ||= sprite(assets, "item/" + name, true)
       if !tile && (indices = cubes[name]?)
         tile = Rules.cube_icon(atlas.images[indices[2]], atlas.images[indices[4]], atlas.images[indices[0]])
       end
-      next unless tile
-      if icons.size < MAX_ITEMS && (slot = atlas.add([tile]))
-        icons[name] = slot[0]
+      unless tile || previews.has_key?(name)
+        tile = item_sprite(assets, models.textures(name), true)
+        tile ||= item_sprite(vanilla, vanilla_models.textures(name), true) if vanilla && vanilla_models
+        tile ||= shield_icon(assets) if name == "shield"
+      end
+      next unless tile || previews.has_key?(name)
+      index = if icons.size < MAX_ICONS
+                tile ? atlas.add([tile]).try(&.first) || previews[name]? : previews[name]?
+              end
+      if index
+        icons[name] = index
       else
         omitted += 1
       end
     end
-    {icons, cubes, omitted}
+    {icons, cubes, omitted, names.size}
   end
 
   def self.build(assets : Layers, output : String) : Nil
@@ -501,8 +594,27 @@ module PackBuilder::Terrain
     end
     break_indices = atlas.add(breaks) if breaks.size == 10
     stats = exact(assets, atlas, blocks, registry)
-    icons, cubes, omitted = items(assets, atlas, blocks)
-    raise Error.new("client JAR did not yield supported terrain textures") if atlas.blocks.empty?
+    invisible = Set(Int32).new
+    registry["invisible"].as_a.each { |entry| invisible.concat(entry[0].as_i..entry[1].as_i) }
+    opaque = Set(Int32).new
+    registry["opaque"].as_a.each { |entry| opaque.concat(entry[0].as_i..entry[1].as_i) }
+    generic_states = Set(Int32).new
+    blocks.each do |block|
+      block.states do |state, _|
+        material = atlas.blocks[state]?
+        generic_states << state if !material || (block.name.ends_with?("_stairs") && material.model.nil?)
+      end
+    end
+    scene_layer(assets, atlas, blocks, invisible, generic_states, opaque)
+    if assets.overlay
+      special(assets, atlas, blocks, invisible, legacy_overlay: true)
+      atlas.meshes.limit_overlay_growth
+      scene_layer(assets, atlas, blocks, invisible, generic_states, opaque, layered: true)
+      atlas.meshes.finish_overlay
+    end
+    special(assets, atlas, blocks, invisible)
+    icons, cubes, omitted, item_count = items(assets, atlas, blocks)
+    raise Error.new("client JAR did not yield supported terrain textures") if atlas.blocks.empty? || atlas.images.empty?
     ranges = atlas.ranges
     columns = Math.max(Math.min(16, atlas.images.size), (atlas.images.size + MAX_ROWS - 1) // MAX_ROWS)
     rows = (atlas.images.size + columns - 1) // columns
@@ -524,19 +636,22 @@ module PackBuilder::Terrain
         json.field "breakStages", break_indices if break_indices
       end
     end
-    raise Error.new("atlas manifest exceeds viewer limits") if manifest.bytesize + 1 > 256 * 1024 || ranges.size > 8192
+    raise Error.new("atlas manifest exceeds viewer limits") if manifest.bytesize + 1 > 4 * 1024 * 1024 || ranges.size > 65536
     sheet = Image.new(columns * TILE, rows * TILE)
     atlas.images.each_with_index { |image, i| sheet.paste(image, i % columns * TILE, i // columns * TILE) }
     png = File.join(output, "atlas.png")
     sheet.write_png(png)
     raise Error.new("atlas PNG exceeds viewer byte limit") if File.size(png) > 1024 * 1024
     File.write(File.join(output, "atlas.json"), manifest + '\n')
-    puts "Terrain: #{atlas.blocks.size} mapped states in #{ranges.size} ranges; #{atlas.images.size} tiles."
+    visible = registry["max"].as_i + 1 - invisible.size
+    mapped = atlas.blocks.count { |state, _| !invisible.includes?(state) }
+    puts "Terrain: #{mapped}/#{visible} states mapped (excluding registry-invisible states), #{ranges.size} ranges, #{atlas.images.size} tiles."
     mapped_states = stats.delete("mapped states") || 0
     mapped_types = stats.delete("mapped block types") || 0
     gaps = stats.empty? ? "none" : stats.keys.sort!.map { |reason| "#{reason}: #{stats[reason]}" }.join(", ")
-    puts "Exact cubes: #{mapped_states} states across #{mapped_types} block types; unmapped: #{gaps}."
-    puts "Items: #{icons.size} icons, #{cubes.size} cube fallbacks; #{omitted} icons omitted at atlas capacity."
+    puts "Exact cubes: #{mapped_states} states across #{mapped_types} block types; mesh fallback candidates: #{gaps}."
+    covered_items = icons.size + cubes.count { |name, _| !icons.has_key?(name) }
+    puts "Items: #{covered_items}/#{item_count} items mapped (excluding air); #{omitted} icons omitted at atlas capacity."
     if animations.size < 4
       puts "Liquid animations: #{animations.empty? ? "none" : animations.keys.join(", ")}; other liquids use a static frame when available."
     end

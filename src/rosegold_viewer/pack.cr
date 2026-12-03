@@ -8,9 +8,10 @@ module RosegoldViewer
       inventory crafting_table furnace blast_furnace smoker chest_1 chest_2 chest_3 chest_4 chest_5 chest_6 hopper
       brewing_stand anvil enchanting_table villager)
 
+    MAX_JSON_BYTES = 4 * 1024 * 1024
+
     private MAX_PNG_BYTES   = 16 * 1024 * 1024
     private MAX_GUI_BYTES   = 1 * 1024 * 1024
-    private MAX_JSON_BYTES  = 4 * 1024 * 1024
     private MAX_TOTAL_BYTES = 40 * 1024 * 1024
     private PNG_SIGNATURE   = Bytes[137, 80, 78, 71, 13, 10, 26, 10]
 

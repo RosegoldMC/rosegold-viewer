@@ -27,13 +27,16 @@ module PackBuilder
 
     def self.texture_ref(textures : Hash(String, JSON::Any), value : JSON::Any?) : String
       seen = Set(String).new
-      while (text = value.try(&.as_s?)) && text.starts_with?('#')
-        key = text[1..]
-        raise Unsupported.new("unresolved texture alias") if seen.includes?(text) || !textures.has_key?(key)
-        seen << text
+      loop do
+        if value.try(&.as_h?)
+          value = value.try(&.[]?("sprite"))
+        end
+        text = value.try(&.as_s?)
+        return resource(value) unless text && (text.starts_with?('#') || textures.has_key?(text))
+        key = text.lchop('#')
+        raise Unsupported.new("unresolved texture alias") unless seen.add?(key) && textures.has_key?(key)
         value = textures[key]
       end
-      resource(value)
     end
 
     def self.number(value : JSON::Any?) : Float64?

@@ -8,9 +8,10 @@ module PackBuilder::SceneModels
   alias Quad = Tuple(Array(Float64), Array(Float64), Int32, Int32?)
   alias Part = Tuple(Array(Quad), Array(String))
   alias Variant = Tuple(Bool, Array(Int32))
-  MAX_VARIANTS      =  256
-  MAX_QUADS         = 1024
-  MAX_FACES         =   48
+  MAX_VARIANTS      =  8192
+  MAX_QUADS         = 16384
+  MAX_FACES         =    64
+  MAX_TEXTURES      =    16
   MAX_OVERLAY_BYTES = 32 * 1024
 
   class Table
@@ -23,6 +24,10 @@ module PackBuilder::SceneModels
 
     def limit_overlay_growth : Nil
       @byte_limit = @bytes + MAX_OVERLAY_BYTES
+    end
+
+    def finish_overlay : Nil
+      @byte_limit = nil
     end
 
     def add?(cutout : Bool, quads : Array(Quad), &reserve : -> Bool) : Int32?
@@ -55,12 +60,25 @@ module PackBuilder::SceneModels
   class Sources
     @models = {} of String => Tuple(Array(JSON::Any), Hash(String, JSON::Any))
     @parts = {} of JSON::Any => Part
+    @overlay_models = Set(String).new
 
-    def initialize(@assets : Layers | Archive)
+    def initialize(@assets : Layers | Archive, *, @infer_boundary : Bool = true)
     end
 
     def blockstate(name : String) : Hash(String, JSON::Any)
       @assets.object("#{ASSETS}blockstates/#{name}.json") || raise Unsupported.new("missing scene blockstate")
+    end
+
+    def overridden?(name : String, state : Hash(String, JSON::Any), props : Props) : Bool
+      assets = @assets
+      return false unless assets.is_a?(Layers) && (overlay = assets.overlay)
+      return true if overlay.entries.has_key?("#{ASSETS}blockstates/#{name}.json")
+      SceneModels.entries(state, props).any? do |value|
+        entry = value.as_h? || raise Unsupported.new("invalid scene model entry")
+        model = CubeModels.resource(entry["model"]?)
+        @models[model] ||= flatten(model)
+        @overlay_models.includes?(model)
+      end
     end
 
     def parts(state : Hash(String, JSON::Any), props : Props) : Part
@@ -75,7 +93,7 @@ module PackBuilder::SceneModels
         end
         faces.map { |xyz, uv, slot, boundary| {xyz, uv, slots[slot], boundary} }
       end
-      if quads.size > MAX_FACES || textures.size > 6
+      if quads.size > MAX_FACES || textures.size > MAX_TEXTURES
         raise Unsupported.new("too many faces or textures in scene mesh")
       end
       {quads, textures}
@@ -88,7 +106,12 @@ module PackBuilder::SceneModels
       name = start
       while name
         raise Unsupported.new("cyclic or deep scene model inheritance") unless parents.size < 16 && parents.add?(name)
-        data = @assets.object("#{ASSETS}models/#{name}.json") || raise Unsupported.new("missing scene model")
+        path = "#{ASSETS}models/#{name}.json"
+        data = @assets.object(path) || raise Unsupported.new("missing scene model")
+        assets = @assets
+        if assets.is_a?(Layers) && (overlay = assets.overlay) && overlay.entries.has_key?(path)
+          @overlay_models << start
+        end
         if own = data["textures"]?
           variables = own.as_h? || raise Unsupported.new("invalid scene texture variables")
           textures = variables.merge(textures)
@@ -124,6 +147,10 @@ module PackBuilder::SceneModels
           side = CubeModels::DIRECTIONS.index(direction) || raise Unsupported.new("invalid scene face direction")
           face = raw_face.as_h? || raise Unsupported.new("invalid scene face")
           texture = CubeModels.texture_ref(textures, face["texture"]?)
+          if tint = face["tintindex"]?
+            index = tint.as_i64? || raise Unsupported.new("invalid scene tint index")
+            texture = "@" + texture if index >= 0
+          end
           slot = names.index(texture) || begin
             names << texture
             names.size - 1
@@ -140,7 +167,9 @@ module PackBuilder::SceneModels
           boundary = nil
           if rotation
             corners = corners.map { |corner| SceneModels.rotate(corner, rotation) }
-          elsif corners[0][side >> 1] == (side.even? ? 1.0 : 0.0)
+          elsif (cull = face["cullface"]?.try(&.as_s?)) && (index = CubeModels::DIRECTIONS.index(cull))
+            boundary = orientation[index][0] if corners.all? { |corner| corner[index >> 1] == (index.even? ? 1.0 : 0.0) }
+          elsif @infer_boundary && corners[0][side >> 1] == (side.even? ? 1.0 : 0.0)
             boundary = dest
           end
           xyz = corners.flat_map do |corner|
@@ -157,6 +186,17 @@ module PackBuilder::SceneModels
     end
   end
 
+  def self.full_cube_sides(quads : Array(Quad)) : Array(Int32)?
+    return unless quads.size == 6
+    sides = quads.compact_map do |xyz, _, _, _|
+      points = xyz.each_slice(3).to_a.sort
+      (0...6).find do |side|
+        points == corners(side, {0.0, 0.0, 0.0}, {1.0, 1.0, 1.0}).map(&.to_a).sort
+      end
+    end
+    sides if sides.uniq.size == 6
+  end
+
   def self.entries(state : Hash(String, JSON::Any), props : Props) : Array(JSON::Any)
     if variants = state["variants"]?.try(&.as_h?)
       raise Unsupported.new("too many scene selectors") if variants.size > 512
@@ -171,7 +211,7 @@ module PackBuilder::SceneModels
       return [choice(selected.first[1])]
     end
     multipart = state["multipart"]?.try(&.as_a?) || raise Unsupported.new("missing scene selectors")
-    raise Unsupported.new("too many scene parts") if multipart.size > 32
+    raise Unsupported.new("too many scene parts") if multipart.size > 64
     multipart.compact_map do |rule|
       part = rule.as_h? || raise Unsupported.new("invalid scene selector")
       condition = part["when"]?
@@ -230,10 +270,11 @@ module PackBuilder::SceneModels
     fields = value.as_h? || raise Unsupported.new("invalid scene element rotation")
     angle = CubeModels.number(fields["angle"]?)
     axis = fields["axis"]?.try(&.as_s?)
-    unless angle && angle.in?(-45.0, -22.5, 0.0, 22.5, 45.0) && axis && axis.in?("x", "y", "z")
+    rescale = fields["rescale"]?.try(&.as_bool?) == true
+    unless angle && angle.abs <= (rescale ? 45.0 : 180.0) && axis && axis.in?("x", "y", "z")
       raise Unsupported.new("unsupported scene element rotation")
     end
-    {point(fields["origin"]?), axis, angle * Math::PI / 180, fields["rescale"]?.try(&.as_bool?) == true}
+    {point(fields["origin"]?), axis, angle * Math::PI / 180, rescale}
   end
 
   def self.rotate(point : Point, rotation : Rotation) : Point

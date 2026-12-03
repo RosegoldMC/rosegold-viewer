@@ -330,6 +330,34 @@ describe PackBuilder::Layers do
     end
   end
 
+  it "falls back from malformed optional overlay JSON without hiding archive bounds or vanilla errors" do
+    scratch do |dir|
+      paths = %w(items/apple.json models/item/apple.json models/block/stone.json blockstates/stone.json).map { |path| ASSETS + path }
+      big = ASSETS + "models/block/oversized.json"
+      strict = ASSETS + "models/block/invalid_vanilla.json"
+      client = Archive.new(jar(dir, paths.reject { |path| path.ends_with?("blockstates/stone.json") }.map { |path| {path, %({"vanilla":true}).to_slice} } + [
+        {big, "{}".to_slice}, {strict, "{".to_slice},
+      ]))
+      overlay_path = File.join(dir, "pack.zip")
+      write_zip(overlay_path, paths.map_with_index { |path, i| {path, (i.even? ? "{" : "[]").to_slice} } + [
+        {big, (" " * (256 * 1024 + 1)).to_slice},
+      ])
+      overlay = Archive.new(overlay_path, overlay: true)
+      begin
+        layers = Layers.new(client, overlay)
+        paths.each do |path|
+          layers.object(path).should eq client.object(path)
+          layers.skipped.should contain({"resource pack", path})
+        end
+        expect_raises(Error, /oversized/) { layers.object(big) }
+        expect_raises(InvalidJSON) { layers.object(strict) }
+      ensure
+        overlay.close
+        client.close
+      end
+    end
+  end
+
   it "rejects unsupported pack metadata" do
     scratch do |dir|
       { %({"pack":{"pack_format":5}}) => nil, %({"overlays":{}}) => /overlays/, %({"nope":1}) => /pack object/,

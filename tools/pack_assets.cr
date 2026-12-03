@@ -37,6 +37,9 @@ module PackBuilder
   class Error < Exception
   end
 
+  class InvalidJSON < Error
+  end
+
   class Image
     getter width : Int32
     getter height : Int32
@@ -228,12 +231,12 @@ module PackBuilder
     raw = raw[3..] if raw.size >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF
     begin
       parser = JSON::PullParser.new(String.new(raw))
-      raise Error.new("expected a JSON object in #{path}") unless parser.kind.begin_object?
+      raise InvalidJSON.new("expected a JSON object in #{path}") unless parser.kind.begin_object?
       value = json_value(parser)
       raise JSON::ParseException.new("trailing data", 0, 0) unless parser.kind.eof?
       value.as_h
     rescue ex : JSON::ParseException
-      raise Error.new("invalid JSON in #{path}: #{ex.message}")
+      raise InvalidJSON.new("invalid JSON in #{path}: #{ex.message}")
     end
   end
 
@@ -487,7 +490,14 @@ module PackBuilder
     end
 
     def object(path : String) : Hash(String, JSON::Any)?
-      locate(path).try &.object(path)
+      layer = locate(path)
+      begin
+        layer.try &.object(path)
+      rescue ex : InvalidJSON
+        raise ex unless layer == @overlay && {"items/", "models/", "blockstates/"}.any? { |prefix| path.starts_with?(ASSETS + prefix) }
+        @skipped << {layer.not_nil!.label, path}
+        @jar.object(path)
+      end
     end
 
     def image(path : String, required : Bool = false, &accept : Image -> Bool) : Image?

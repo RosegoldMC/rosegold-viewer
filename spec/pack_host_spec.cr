@@ -55,6 +55,36 @@ describe RosegoldViewer::Host do
     end
   end
 
+  it "serves local atlas JSON unchanged through the pack reader's exact size limit" do
+    with_temp_dir do |dir|
+      atlas = %({"protocol":777,"width":16,"height":16,"tiles":{},"states":{}})
+      atlas += " " * (RosegoldViewer::Pack::MAX_JSON_BYTES - atlas.bytesize)
+      atlas.bytesize.should eq(4 * 1024 * 1024)
+      File.write(File.join(dir, "atlas.json"), atlas)
+      host = RosegoldViewer::Host.new(pack_directory: dir)
+      pairing = host.enable.not_nil!
+      begin
+        response = get(pairing.url, "/local-pack/atlas.json")
+        response.status_code.should eq 200
+        response.headers["Content-Type"].should eq "application/json"
+        response.headers["Content-Length"].should eq atlas.bytesize.to_s
+        response.body.should eq atlas
+      ensure
+        host.disable
+      end
+
+      File.write(File.join(dir, "atlas.json"), atlas + " ")
+      RosegoldViewer::Pack.new(dir)["atlas.json"]?.should be_nil
+      host = RosegoldViewer::Host.new(pack_directory: dir)
+      pairing = host.enable.not_nil!
+      begin
+        get(pairing.url, "/local-pack/atlas.json").status_code.should eq 404
+      ensure
+        host.disable
+      end
+    end
+  end
+
   it "answers pack requests as not found without a pack" do
     host = RosegoldViewer::Host.new
     pairing = host.enable.not_nil!

@@ -5,6 +5,7 @@ require "log"
 require "socket"
 require "./chat"
 require "./https"
+require "./pack"
 
 module RosegoldViewer
   # The owner and all host fibers must use the same scheduler thread.
@@ -249,7 +250,7 @@ module RosegoldViewer
 
         return unless @active
         connection.next_phase
-        sent = send_reply(stream, reply)
+        sent = send_reply(stream, reply, request)
         release_post(connection)
         connection.finish_response if sent
       rescue IO::Error | OpenSSL::Error
@@ -378,10 +379,15 @@ module RosegoldViewer
         reading_allowed = false
       end
 
-      private def send_reply(socket : IO, reply : Reply) : Bool
+      private def send_reply(socket : IO, reply : Reply, request : HTTP::Request | HTTP::Status) : Bool
         body = reply.body
         body_size = body.is_a?(String) ? body.bytesize : body.size
-        if body_size > MAX_RESPONSE_BYTES || !(200..599).includes?(reply.status.code) || !valid_content_type?(reply.content_type)
+        limit = if request.is_a?(HTTP::Request) && request.method == "GET" && request.resource == "/local-pack/atlas.json" && reply.status.ok? && reply.content_type == "application/json"
+                  Pack::MAX_JSON_BYTES
+                else
+                  MAX_RESPONSE_BYTES
+                end
+        if body_size > limit || !(200..599).includes?(reply.status.code) || !valid_content_type?(reply.content_type)
           Log.warn { "Invalid viewer response" }
           reply = Reply.new(:internal_server_error)
           body = ""

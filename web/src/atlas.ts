@@ -4,12 +4,12 @@ import { LIQUID_SPRITES, type LiquidAnimations, type LiquidFrame } from "./liqui
 import { readBounded } from "./pack-source.js";
 
 export const TILE_SIZE = 16;
-export const MAX_COLUMNS = 38;
-export const MAX_ROWS = 32;
+export const MAX_COLUMNS = 64;
+export const MAX_ROWS = 64;
 export const MAX_PNG_BYTES = 1024 * 1024;
-export const MAX_JSON_BYTES = 256 * 1024;
-export const MAX_RANGES = 8192;
-export const MAX_ITEM_ICONS = 1024;
+export const MAX_JSON_BYTES = 4 * 1024 * 1024;
+export const MAX_RANGES = 65536;
+export const MAX_ITEM_ICONS = 2048;
 export const MAX_ITEM_BLOCKS = 1024;
 export const NO_TILE = -1;
 export const BREAK_STAGES = 10;
@@ -17,13 +17,14 @@ export const BREAK_STAGES = 10;
 const MODEL_VARIANT_MAX = {
   leaves: 0, cross: 0, crop: 0, glass: 0,
   fence: 15, pane: 15, bars: 15, composter: 8, lantern: 1, torch: 0, rail: 9, stairs: 39, water: 15, lava: 15,
-  mesh: 255,
+  mesh: 8191,
 } as const;
 export type BlockModel = keyof typeof MODEL_VARIANT_MAX;
 const MODELS = Object.keys(MODEL_VARIANT_MAX) as BlockModel[];
 const LEGACY_MESHES = new Set(["slab", "wall", "lily_pad", "campfire", "hopper", "chest", "trapdoor"]);
-const MAX_MESH_QUADS = 1024;
-const MAX_QUADS_PER_VARIANT = 48;
+const MAX_MESH_QUADS = 16384;
+const MAX_QUADS_PER_VARIANT = 64;
+const MAX_MESH_TEXTURES = 16;
 
 export interface BlockMesh {
   readonly cutout: boolean;
@@ -31,7 +32,7 @@ export interface BlockMesh {
 }
 
 export type FaceTiles = readonly [number, number, number, number, number, number];
-type BlockRange = { min: number; max: number; faces: FaceTiles; model?: BlockModel; variant?: number };
+type BlockRange = { min: number; max: number; faces: readonly number[]; model?: BlockModel; variant?: number; opaque?: boolean };
 
 export interface Atlas {
   readonly protocol: Protocol;
@@ -43,11 +44,12 @@ export interface Atlas {
   readonly itemBlocks?: ReadonlyMap<string, FaceTiles>;
   readonly animations?: LiquidAnimations;
   readonly meshes?: readonly BlockMesh[];
-  tilesFor(state: number): FaceTiles | undefined;
+  tilesFor(state: number): readonly number[] | undefined;
   modelFor?(state: number): BlockModel | undefined;
   variantFor?(state: number): number;
   nameFor?(state: number): string | undefined;
   invisibleFor?(state: number): boolean;
+  opaqueFor?(state: number): boolean;
   registered?(state: number): boolean;
 }
 
@@ -85,12 +87,13 @@ export function parseManifest(value: unknown): Manifest {
   const ranges: BlockRange[] = [];
   const legacy = new Set<BlockRange>();
   for (const block of blocks) {
-    const { min, max, faces, model, variant } = (block ?? {}) as Record<string, unknown>;
+    const { min, max, faces, model, variant, opaque } = (block ?? {}) as Record<string, unknown>;
     if (!isInt(min, 0, 65535) || !isInt(max, min, 65535)) throw new Error("Invalid atlas state range");
-    if (!Array.isArray(faces) || faces.length !== 6 || !faces.every(tile => isInt(tile, NO_TILE, columns * rows - 1))) {
+    if (!Array.isArray(faces) || faces.length < 6 || faces.length > (model === "mesh" ? MAX_MESH_TEXTURES : 6)
+      || !faces.every(tile => isInt(tile, NO_TILE, columns * rows - 1))) {
       throw new Error("Invalid atlas faces");
     }
-    const range: BlockRange = { min, max, faces: faces as unknown as FaceTiles };
+    const range: BlockRange = { min, max, faces };
     if (typeof model === "string" && LEGACY_MESHES.has(model)) {
       legacy.add(range);
     } else {
@@ -104,8 +107,13 @@ export function parseManifest(value: unknown): Manifest {
       }
       if (range.model === "mesh") {
         const mesh = range.variant === undefined ? undefined : meshes?.[range.variant];
-        if (!mesh || mesh.quads.some(quad => range.faces[quad.face] === NO_TILE)) throw new Error("Invalid atlas mesh binding");
+        if (!mesh || mesh.quads.some(quad => (range.faces[quad.face] ?? NO_TILE) === NO_TILE)) throw new Error("Invalid atlas mesh binding");
       }
+    }
+    if (opaque !== undefined) {
+      if (typeof opaque !== "boolean" || range.model !== "mesh"
+        || (opaque && !isFullOpaqueMesh(meshes![range.variant!]))) throw new Error("Invalid atlas mesh opacity");
+      range.opaque = opaque;
     }
     ranges.push(range);
   }
@@ -127,7 +135,7 @@ function parseMeshes(value: unknown): readonly BlockMesh[] | undefined {
   const faces = quads.map((quad): ModelQuad => {
     if (!Array.isArray(quad) || quad.length !== 4) throw new Error("Invalid atlas quad");
     const [corners, uv, face, boundary] = quad;
-    if (!vector(corners, 12, -2, 3) || !vector(uv, 8, 0, 1) || !isInt(face, 0, 5)
+    if (!vector(corners, 12, -2, 3) || !vector(uv, 8, 0, 1) || !isInt(face, 0, MAX_MESH_TEXTURES - 1)
       || (boundary !== null && (!isInt(boundary, 0, 5) || !corners.every((coordinate, i) =>
         i % 3 !== (boundary >> 1) || coordinate === 1 - boundary % 2)))) throw new Error("Invalid atlas quad");
     return { corners, uv, face, boundary: boundary ?? undefined };
@@ -139,6 +147,13 @@ function parseMeshes(value: unknown): readonly BlockMesh[] | undefined {
       || !ids.every(id => isInt(id, 0, faces.length - 1))) throw new Error("Invalid atlas mesh variant");
     return { cutout, quads: ids.map(id => faces[id]) };
   });
+}
+
+function isFullOpaqueMesh(mesh: BlockMesh): boolean {
+  return !mesh.cutout && mesh.quads.length === 6 && new Set(mesh.quads.map(quad => quad.boundary)).size === 6
+    && mesh.quads.every(({ corners, boundary }) => boundary !== undefined
+      && corners.every(coordinate => coordinate === 0 || coordinate === 1)
+      && new Set(Array.from({ length: 4 }, (_, vertex) => corners.slice(vertex * 3, vertex * 3 + 3).join(","))).size === 4);
 }
 
 function parseRegistry(value: unknown): Registry | undefined {
@@ -239,7 +254,7 @@ function parseBreakStages(value: unknown, tiles: number): readonly number[] | un
   return [...value] as number[];
 }
 
-export function lookupTiles(manifest: Manifest): (state: number) => FaceTiles | undefined {
+export function lookupTiles(manifest: Manifest): (state: number) => readonly number[] | undefined {
   const { ranges } = manifest;
   return state => {
     let lo = 0, hi = ranges.length - 1;
@@ -266,8 +281,16 @@ export function lookupModels(manifest: Manifest): (state: number) => BlockModel 
   };
 }
 
+export function lookupOpaque(manifest: Manifest): (state: number) => boolean {
+  const opaque = new Uint8Array(65536);
+  for (const { min, max, opaque: solid } of manifest.ranges) {
+    if (solid) opaque.fill(1, min, max + 1);
+  }
+  return state => Number.isInteger(state) && opaque[state] === 1;
+}
+
 export function lookupVariants(manifest: Manifest): (state: number) => number {
-  const variants = new Uint8Array(65536);
+  const variants = new Uint16Array(65536);
   for (const { min, max, faces, model, variant } of manifest.ranges) {
     if (!model || !variant || (model !== "mesh" && faces.includes(NO_TILE))) continue;
     variants.fill(variant, min, max + 1);
@@ -308,7 +331,7 @@ export async function loadAtlas(deps: AtlasLoaderDeps): Promise<Atlas> {
     throw new Error("Atlas image does not match its manifest");
   }
   return { protocol: manifest.protocol, image, columns: manifest.columns, rows: manifest.rows, breakStages: manifest.breakStages, itemIcons: manifest.itemIcons, itemBlocks: manifest.itemBlocks,
-    animations: manifest.animations, meshes: manifest.meshes, tilesFor: lookupTiles(manifest), modelFor: lookupModels(manifest), variantFor: lookupVariants(manifest),
+    animations: manifest.animations, meshes: manifest.meshes, tilesFor: lookupTiles(manifest), modelFor: lookupModels(manifest), variantFor: lookupVariants(manifest), opaqueFor: lookupOpaque(manifest),
     ...registryLookups(manifest) };
 }
 

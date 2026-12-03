@@ -86,6 +86,7 @@ export interface TileSource {
   variantFor?(state: number): number;
   nameFor?(state: number): string | undefined;
   invisibleFor?(state: number): boolean;
+  opaqueFor?(state: number): boolean;
   registered?(state: number): boolean;
 }
 
@@ -274,13 +275,14 @@ export class Terrain {
   }
 
   private isOpaque(state: number | undefined): boolean {
-    return state !== undefined && !this.air.has(state) && this.textures?.modelFor?.(state) === undefined;
+    return state !== undefined && !this.air.has(state)
+      && (this.textures?.modelFor?.(state) === undefined || this.textures?.opaqueFor?.(state) === true);
   }
 
   private hides(model: TerrainModel | undefined, adjacent: number | undefined, face: number, state: number, variant: number): boolean {
     if (adjacent === undefined || this.air.has(adjacent)) return false;
     const adjacentModel = this.textures?.modelFor?.(adjacent);
-    if (adjacentModel === undefined) return true;
+    if (this.isOpaque(adjacent)) return true;
     if (adjacentModel !== model) return false;
     if (model !== "pane" && model !== "bars") return model === "glass" || model === "water" || model === "lava";
     if (state !== adjacent) {

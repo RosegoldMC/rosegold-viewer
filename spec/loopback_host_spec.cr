@@ -186,6 +186,53 @@ describe Host do
     host.try &.disable
   end
 
+  it "keeps the general response limit at exactly one MiB" do
+    host = Host.new
+    body = "x" * (1024 * 1024)
+    url = host.enable do |request|
+      Reply.new(body: request.resource == "/oversized" ? body + "x" : body)
+    end.not_nil!
+    response = roundtrip(url, request_head(url))
+    response.status.should eq(HTTP::Status::OK)
+    response.body.should eq(body)
+    response = roundtrip(url, request_head(url, target: "/oversized"))
+    response.status.should eq(HTTP::Status::INTERNAL_SERVER_ERROR)
+    response.body.should be_empty
+  ensure
+    host.try &.disable
+  end
+
+  it "does not extend the response limit beyond successful local atlas JSON GETs" do
+    body = "x" * (1024 * 1024 + 1)
+    {
+      {"GET", "/local-pack/entities.json", HTTP::Status::OK, "application/json"},
+      {"GET", "/local-pack/atlas.png", HTTP::Status::OK, "image/png"},
+      {"GET", "/local-pack/atlas.json?x=1", HTTP::Status::OK, "application/json"},
+      {"GET", "/local-pack/atlas.json", HTTP::Status::NOT_FOUND, "application/json"},
+      {"GET", "/local-pack/atlas.json", HTTP::Status::OK, "text/plain"},
+      {"POST", "/local-pack/atlas.json", HTTP::Status::OK, "application/json"},
+    }.each do |method, target, status, content_type|
+      host = Host.new
+      url = host.enable { Reply.new(status, body, content_type) }.not_nil!
+      response = roundtrip(url, request_head(url, method, target, "Origin: #{url}\r\n"))
+      response.status.should eq(HTTP::Status::INTERNAL_SERVER_ERROR)
+      response.body.should be_empty
+    ensure
+      host.try &.disable
+    end
+  end
+
+  it "bounds successful local atlas JSON responses at the shared pack limit" do
+    host = Host.new
+    body = Bytes.new(RosegoldViewer::Pack::MAX_JSON_BYTES + 1, 32_u8)
+    url = host.enable { Reply.new(body: body, content_type: "application/json") }.not_nil!
+    response = roundtrip(url, request_head(url, target: "/local-pack/atlas.json"))
+    response.status.should eq(HTTP::Status::INTERNAL_SERVER_ERROR)
+    response.body.should be_empty
+  ensure
+    host.try &.disable
+  end
+
   it "sends binary bytes unchanged with the correct Content-Length" do
     host = Host.new
     body = Bytes[0x00, 0xff, 0xc2, 0x80, 0x01]

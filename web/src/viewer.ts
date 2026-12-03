@@ -3,7 +3,7 @@ import { ViewerFeed, type ChatResult, type FeedStatus } from "./feed.js";
 import { TerrainRenderer } from "./renderer.js";
 import { ViewerControl } from "./viewer-control.js";
 import { InventoryView } from "./viewer-inventory.js";
-import { ViewerHud, ViewerMenu, ViewerTutorial, isMenuEscape, drawItemIcon, heldLabel, itemLabel } from "./viewer-hud.js";
+import { ViewerHud, ViewerTutorial, drawItemIcon, heldLabel, itemLabel } from "./viewer-hud.js";
 import type { TutorialCue } from "./viewer-hud.js";
 import type { Hud } from "./wire.js";
 import type { ClickOp } from "./inventory.js";
@@ -22,9 +22,7 @@ const form = document.querySelector("form")!;
 const input = document.querySelector<HTMLInputElement>("#secret")!;
 const remember = document.querySelector<HTMLInputElement>("#remember")!;
 const connect = document.querySelector<HTMLButtonElement>("#connect")!;
-const disconnect = document.querySelector<HTMLButtonElement>("#disconnect")!;
 const panel = document.querySelector<HTMLElement>("#connection")!;
-const menuToggle = document.querySelector<HTMLButtonElement>("#menu-toggle")!;
 const feedStatus = document.querySelector<HTMLOutputElement>("#feed-status")!;
 const rendererStatus = document.querySelector<HTMLOutputElement>("#renderer-status")!;
 
@@ -78,7 +76,8 @@ let entitySink: EntitySink | null = null;
 
 function syncTextureStatus(): void {
   textureStatus.value = texturePackStatus(texturePack, textureLoadState, active?.isTextured ?? false);
-  textureStatus.hidden = textureLoadState === "idle";
+  textureStatus.hidden = textureLoadState !== "settled"
+    || !!(texturePack?.atlas && texturePack.failures.length === 0 && active?.isTextured);
 }
 const GUI_FEATURES: Record<string, readonly string[]> = {
   crosshair: ["crosshair"],
@@ -227,33 +226,6 @@ const tutorial = new ViewerTutorial({
     drawItemIcon(cueIcon, loadedAtlas, cue?.item);
   },
 });
-const menu = new ViewerMenu();
-let returnFocus: HTMLElement | null = null;
-let openedByTrigger = false;
-
-function syncMenu(): void {
-  const wasHidden = panel.hidden;
-  const visible = menu.visible;
-  panel.hidden = !visible;
-  menuToggle.hidden = !menu.available;
-  menuToggle.setAttribute("aria-expanded", String(menu.available && visible));
-  if (visible && wasHidden && menu.available) {
-    const previous = document.activeElement;
-    returnFocus = previous instanceof HTMLElement && previous !== document.body && previous !== menuToggle ? previous : null;
-    openedByTrigger = previous === menuToggle;
-    disconnect.focus();
-  } else if (!visible && !wasHidden) {
-    const restore = returnFocus?.isConnected && !returnFocus.hidden ? returnFocus : openedByTrigger && !menuToggle.hidden ? menuToggle : null;
-    returnFocus = null;
-    if (restore) restore.focus();
-    else if (panel.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
-  }
-}
-
-function toggleMenu(): void {
-  if (menu.toggle()) syncMenu();
-}
-
 const chat = new ViewerChat({
   show(lines) {
     chatRoot.hidden = lines.length === 0 && !chatRoot.classList.contains("open");
@@ -293,7 +265,6 @@ const inventoryView = new InventoryView(inventoryRoot, carried, inventoryHint, {
 const control = new ViewerControl({
   state(view) {
     const granted = view.mode !== "view";
-    if (view.mode === "play" && menu.visible && menu.available) toggleMenu();
     controlRoot.hidden = !granted || view.mode === "play";
     takeButton.hidden = view.mode !== "idle";
     takeButton.textContent = view.label;
@@ -395,23 +366,17 @@ const feed = new ViewerFeed({
     if (status === "rejected") pairing.rejected();
     feedStatus.value = status === "pack_mismatch" && mismatch ? packMismatchLabel(mismatch.protocol, mismatch.packProtocol) : labels[status];
     const attached = status !== "detached" && status !== "expired" && status !== "offline" && status !== "rejected";
-    form.hidden = attached;
+    if (attached && panel.contains(document.activeElement) && document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    panel.hidden = attached;
+    feedStatus.hidden = status === "ready";
     if (!attached) control.reset();
     if (!attached || status === "pairing") packs.detach();
-    disconnect.hidden = !attached;
-    menu.update(status);
-    syncMenu();
     debug.setStatus(status);
   },
 });
 
 const pairing = bindPairingForm(form, input, remember, secret => feed.attach(secret), () => {
   feedStatus.value = "Enter the 64-character hexadecimal pairing secret.";
-});
-menuToggle.addEventListener("click", toggleMenu);
-disconnect.addEventListener("click", () => {
-  feed.detach();
-  input.focus();
 });
 
 document.addEventListener("pointerdown", event => {
@@ -580,11 +545,6 @@ document.addEventListener("keydown", event => {
   if (event.code === "F3" && !event.shiftKey) {
     event.preventDefault();
     if (!event.repeat) debug.toggle();
-    return;
-  }
-  if ((control.mode === "view" || control.mode === "idle") && menu.available && isMenuEscape(event)) {
-    event.preventDefault();
-    toggleMenu();
     return;
   }
   if (event.key === "/" && !event.repeat && !event.ctrlKey && control.openChat("/")) {

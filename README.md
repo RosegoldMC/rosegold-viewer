@@ -65,7 +65,7 @@ For a URL that stays the same across restarts, pass a fixed `port:` to `Host.new
 
 To watch from another device on your network, pass `bind_address: "0.0.0.0"` (or one interface's IPv4 address) with a fixed `port:`. Open `http://<bot-machine-ip>:<port>`; the host also answers to `localhost` and `.local` names, but not other DNS names. This is plain HTTP, so the pairing secret and the game view cross the network unencrypted, and anyone with the secret can control the bot when the script allows it. Use it only on a network you trust, or use HTTPS.
 
-Check **Remember me** when pairing to save the secret in this browser and pair automatically the next time you open the same URL. Detach and uncheck it to forget the secret. Opening or reloading a remembered tab takes over the viewer from any other tab and ends manual control there. Only use it on a browser you trust, and don't serve other local web apps on the viewer's port.
+Check **Remember me** when pairing to save the secret in this browser and pair automatically the next time you open the same URL. To forget the secret, close the viewer tab and clear the viewer URL's site data in your browser settings. Opening or reloading a remembered tab takes over the viewer from any other tab and ends manual control there. Only use it on a browser you trust, and don't serve other local web apps on the viewer's port.
 
 ### Using rosegold-civmc
 
@@ -81,7 +81,7 @@ Pick the art with `textures:`. `:vanilla` (the default) is Minecraft's own textu
 viewer = RosegoldViewer::Host.new(textures: :ocd)
 ```
 
-The menu panel reports texture loading failures. If the renderer can't use the terrain atlas, blocks draw in flat colors. Missing entity or GUI textures only affect their own art.
+Texture loading failures appear below the game view. If the renderer can't use the terrain atlas, blocks draw in flat colors. Missing entity or GUI textures only affect their own art.
 
 ### Offline: a local pack
 

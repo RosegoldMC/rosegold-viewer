@@ -33,7 +33,7 @@ export VIEWER_PACK="$PWD/viewer-pack"
 
 To override textures with a resource pack, add `--resource-pack /path/to/resource-pack.zip`. Choose a new output directory, because the builder won't overwrite an existing pack. `VIEWER_PACK` must point at that directory, not at a ZIP file.
 
-The builder needs `pkg-config` and libpng development files (`libpng-dev` on Debian or Ubuntu, `libpng` with Homebrew). See the [pack builder notes](https://github.com/RosegoldMC/rosegold-viewer/blob/main/tools/README.md#build-a-local-viewer-pack) for what it converts and what falls back. Pass `pack_directory: ENV["VIEWER_PACK"]?` to use the local pack; the browser then makes no CDN requests. If no textures load, the viewer still runs in flat colors and the menu panel says why.
+The builder needs `pkg-config` and libpng development files (`libpng-dev` on Debian or Ubuntu, `libpng` with Homebrew). See the [pack builder notes](https://github.com/RosegoldMC/rosegold-viewer/blob/main/tools/README.md#build-a-local-viewer-pack) for what it converts and what falls back. Pass `pack_directory: ENV["VIEWER_PACK"]?` to use the local pack; the browser then makes no CDN requests. If no textures load, the viewer still runs in flat colors and a message below the game view says why.
 
 ## 3. Mount it on your bot
 

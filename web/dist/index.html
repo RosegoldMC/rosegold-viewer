@@ -11,7 +11,6 @@
 <body>
   <main>
     <h1 class="sr-only">Rosegold Terrain Viewer</h1>
-    <button id="menu-toggle" type="button" aria-controls="connection" aria-expanded="false" hidden>Menu</button>
     <div id="connection" class="connection" role="group" aria-label="Viewer connection">
       <form method="post" action="/session" autocomplete="off" novalidate>
         <label for="secret">Pairing secret</label>
@@ -21,11 +20,12 @@
         </div>
         <label class="remember"><input id="remember" type="checkbox"> Remember me</label>
       </form>
-      <button id="disconnect" type="button" hidden>Detach</button>
+    </div>
+    <div id="viewer-status">
       <output id="feed-status" aria-live="polite">Disconnected</output>
       <output id="texture-status" aria-live="polite" hidden></output>
+      <output id="renderer-status" role="alert" hidden></output>
     </div>
-    <output id="renderer-status" role="alert" hidden></output>
     <div class="viewport">
       <canvas aria-label="Terrain from the bot's viewpoint"></canvas>
       <div id="hud" aria-label="Player status" hidden>

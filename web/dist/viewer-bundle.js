@@ -22,9 +22,7 @@ const form = document.querySelector("form");
 const input = document.querySelector("#secret");
 const remember = document.querySelector("#remember");
 const connect = document.querySelector("#connect");
-const disconnect = document.querySelector("#disconnect");
 const panel = document.querySelector("#connection");
-const menuToggle = document.querySelector("#menu-toggle");
 const feedStatus = document.querySelector("#feed-status");
 const rendererStatus = document.querySelector("#renderer-status");
 const textureStatus = document.querySelector("#texture-status");
@@ -75,7 +73,8 @@ let textureLoadState = "idle";
 let entitySink = null;
 function syncTextureStatus() {
     textureStatus.value = (0, texture_pack_js_1.texturePackStatus)(texturePack, textureLoadState, active?.isTextured ?? false);
-    textureStatus.hidden = textureLoadState === "idle";
+    textureStatus.hidden = textureLoadState !== "settled"
+        || !!(texturePack?.atlas && texturePack.failures.length === 0 && active?.isTextured);
 }
 const GUI_FEATURES = {
     crosshair: ["crosshair"],
@@ -225,34 +224,6 @@ const tutorial = new viewer_hud_js_1.ViewerTutorial({
         (0, viewer_hud_js_1.drawItemIcon)(cueIcon, loadedAtlas, cue?.item);
     },
 });
-const menu = new viewer_hud_js_1.ViewerMenu();
-let returnFocus = null;
-let openedByTrigger = false;
-function syncMenu() {
-    const wasHidden = panel.hidden;
-    const visible = menu.visible;
-    panel.hidden = !visible;
-    menuToggle.hidden = !menu.available;
-    menuToggle.setAttribute("aria-expanded", String(menu.available && visible));
-    if (visible && wasHidden && menu.available) {
-        const previous = document.activeElement;
-        returnFocus = previous instanceof HTMLElement && previous !== document.body && previous !== menuToggle ? previous : null;
-        openedByTrigger = previous === menuToggle;
-        disconnect.focus();
-    }
-    else if (!visible && !wasHidden) {
-        const restore = returnFocus?.isConnected && !returnFocus.hidden ? returnFocus : openedByTrigger && !menuToggle.hidden ? menuToggle : null;
-        returnFocus = null;
-        if (restore)
-            restore.focus();
-        else if (panel.contains(document.activeElement))
-            document.activeElement.blur();
-    }
-}
-function toggleMenu() {
-    if (menu.toggle())
-        syncMenu();
-}
 const chat = new chat_js_1.ViewerChat({
     show(lines) {
         chatRoot.hidden = lines.length === 0 && !chatRoot.classList.contains("open");
@@ -294,8 +265,6 @@ const inventoryView = new viewer_inventory_js_1.InventoryView(inventoryRoot, car
 const control = new viewer_control_js_1.ViewerControl({
     state(view) {
         const granted = view.mode !== "view";
-        if (view.mode === "play" && menu.visible && menu.available)
-            toggleMenu();
         controlRoot.hidden = !granted || view.mode === "play";
         takeButton.hidden = view.mode !== "idle";
         takeButton.textContent = view.label;
@@ -409,24 +378,19 @@ const feed = new feed_js_1.ViewerFeed({
             pairing.rejected();
         feedStatus.value = status === "pack_mismatch" && mismatch ? (0, protocol_js_1.packMismatchLabel)(mismatch.protocol, mismatch.packProtocol) : labels[status];
         const attached = status !== "detached" && status !== "expired" && status !== "offline" && status !== "rejected";
-        form.hidden = attached;
+        if (attached && panel.contains(document.activeElement) && document.activeElement instanceof HTMLElement)
+            document.activeElement.blur();
+        panel.hidden = attached;
+        feedStatus.hidden = status === "ready";
         if (!attached)
             control.reset();
         if (!attached || status === "pairing")
             packs.detach();
-        disconnect.hidden = !attached;
-        menu.update(status);
-        syncMenu();
         debug.setStatus(status);
     },
 });
 const pairing = (0, pairing_js_1.bindPairingForm)(form, input, remember, secret => feed.attach(secret), () => {
     feedStatus.value = "Enter the 64-character hexadecimal pairing secret.";
-});
-menuToggle.addEventListener("click", toggleMenu);
-disconnect.addEventListener("click", () => {
-    feed.detach();
-    input.focus();
 });
 document.addEventListener("pointerdown", event => {
     const next = event.pointerType === "touch";
@@ -628,11 +592,6 @@ document.addEventListener("keydown", event => {
         event.preventDefault();
         if (!event.repeat)
             debug.toggle();
-        return;
-    }
-    if ((control.mode === "view" || control.mode === "idle") && menu.available && (0, viewer_hud_js_1.isMenuEscape)(event)) {
-        event.preventDefault();
-        toggleMenu();
         return;
     }
     if (event.key === "/" && !event.repeat && !event.ctrlKey && control.openChat("/")) {
@@ -2361,13 +2320,12 @@ exports.InventoryView = InventoryView;
   "./viewer-hud.js": (require, exports) => {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ViewerMenu = exports.ViewerTutorial = exports.ViewerHud = void 0;
+exports.ViewerTutorial = exports.ViewerHud = void 0;
 exports.itemLabel = itemLabel;
 exports.heldLabel = heldLabel;
 exports.tutorialCue = tutorialCue;
 exports.itemIconTile = itemIconTile;
 exports.drawItemIcon = drawItemIcon;
-exports.isMenuEscape = isMenuEscape;
 const atlas_js_1 = require("./atlas.js");
 function itemLabel(item) {
     return item.split("_").filter(Boolean).map(word => word[0].toUpperCase() + word.slice(1)).join(" ");
@@ -2478,33 +2436,6 @@ function drawItemIcon(canvas, atlas, item) {
     }
     canvas.hidden = !drawn;
     return drawn;
-}
-class ViewerMenu {
-    ready = false;
-    open = false;
-    get visible() {
-        return !this.ready || this.open;
-    }
-    get available() {
-        return this.ready;
-    }
-    update(status) {
-        const ready = status === "ready";
-        if (!ready || !this.ready)
-            this.open = false;
-        this.ready = ready;
-    }
-    toggle() {
-        if (!this.ready)
-            return false;
-        this.open = !this.open;
-        return true;
-    }
-}
-exports.ViewerMenu = ViewerMenu;
-function isMenuEscape(event) {
-    return event.key === "Escape" && !event.repeat && !event.defaultPrevented && !event.isComposing
-        && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
 }
   },
   "./chat.js": (require, exports) => {

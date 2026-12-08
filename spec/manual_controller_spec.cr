@@ -286,7 +286,7 @@ describe RosegoldViewer do
     end
   end
 
-  {775_u32 => 777.0, 777_u32 => 775.0, 776_u32 => nil}.each do |protocol, pack_protocol|
+  {775_u32 => 777.0, 777_u32 => 775.0, 774_u32 => nil}.each do |protocol, pack_protocol|
     it "refuses a native debug grant on #{protocol} with pack #{pack_protocol.inspect}" do
       client = ViewerSpecClient.new(protocol)
       bot = Rosegold::Bot.new(client)

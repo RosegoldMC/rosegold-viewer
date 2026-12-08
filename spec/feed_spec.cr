@@ -1024,7 +1024,7 @@ describe RosegoldViewer::Feed do
   end
 
   it "reports unsupported without touching pose or terrain" do
-    client = FeedSpecClient.new(776_u32)
+    client = FeedSpecClient.new(774_u32)
     bot = FeedSpecBot.new(client)
     bot.fail_pose = true
     feed = SpecFeed.new

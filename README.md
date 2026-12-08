@@ -4,7 +4,7 @@
 
 Mount a textured web viewer on a running [Rosegold](https://github.com/RosegoldMC/rosegold.cr) bot. The bot can start headless. Open a browser later to see the terrain it loaded, its hotbar, and nearby entities. If the script permits it, take control from a keyboard or touchscreen and hand the same connection back to the script.
 
-The viewer supports Minecraft Java 26.1 (protocol 775), 26.3 (protocol 777), and 26.4 (protocol 778).
+The viewer supports Minecraft Java 26.1 (protocol 775), 26.2 (protocol 776), 26.3 (protocol 777), and 26.4 (protocol 778).
 
 ## See it run
 
@@ -34,10 +34,10 @@ Add the shard to your bot's `shard.yml`:
 dependencies:
   rosegold-viewer:
     github: RosegoldMC/rosegold-viewer
-    version: ~> 0.7.0
+    version: ~> 0.8.0
 ```
 
-After `shards install`, require Rosegold first (`rosegold/26.1`, `rosegold/26.3`, `rosegold/26.4`, or `rosegold`). If you already have a `bot`, call `viewer = RosegoldViewer.mount(bot)` and then `viewer.enable` when you want to attach. For a reconnecting script, keep one host outside `Bot.run` and bind each new session to it:
+After `shards install`, require Rosegold first (`rosegold/26.1`, `rosegold/26.2`, `rosegold/26.3`, `rosegold/26.4`, or `rosegold`). If you already have a `bot`, call `viewer = RosegoldViewer.mount(bot)` and then `viewer.enable` when you want to attach. For a reconnecting script, keep one host outside `Bot.run` and bind each new session to it:
 
 ```crystal
 require "rosegold/26.4"

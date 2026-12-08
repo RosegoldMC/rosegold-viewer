@@ -21,7 +21,7 @@ With a `pack_directory`, `/pack.json` points at `/local-pack/` and the host serv
 `src/rosegold_viewer/pack_index.cr` holds the pinned hashes. It's generated from the packs repo's `manifest.json`:
 
 ```sh
-crystal run tools/pack-index.cr -- /path/to/rosegold-viewer-packs/manifest.json v4
+crystal run tools/pack-index.cr -- /path/to/rosegold-viewer-packs/manifest.json v5
 ```
 
 Add `--check` to fail instead of writing when the file is stale. A rebuilt pack gets a new tag in the packs repo, then a regenerated index here.

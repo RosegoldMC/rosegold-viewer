@@ -2,7 +2,7 @@
 
 The viewer downloads vanilla or oCd textures from jsDelivr by default. Build a local pack when the browser can't reach the CDN, or to use your own resource pack.
 
-You'll need Crystal, libpng development files, and a Minecraft Java 26.1, 26.1.1 or 26.1.2 (protocol 775), 26.3 (protocol 777), or 26.4 (protocol 778) client JAR. Use the version your bot connects with. Look for `versions/26.1.2/26.1.2.jar` (or the 26.1 or 26.1.1 equivalent), `versions/26.3/26.3.jar`, or `versions/26.4/26.4.jar` in your launcher's game folder. The server JAR doesn't have the textures. The builder reads the JAR as a ZIP and doesn't run Java or contact any servers.
+You'll need Crystal, libpng development files, and a Minecraft Java 26.1, 26.1.1 or 26.1.2 (protocol 775), 26.2 (protocol 776), 26.3 (protocol 777), or 26.4 (protocol 778) client JAR. Use the version your bot connects with. Look for `versions/26.1.2/26.1.2.jar` (or the 26.1 or 26.1.1 equivalent), `versions/26.2/26.2.jar`, `versions/26.3/26.3.jar`, or `versions/26.4/26.4.jar` in your launcher's game folder. The server JAR doesn't have the textures. The builder reads the JAR as a ZIP and doesn't run Java or contact any servers.
 
 Install `pkg-config` and `libpng-dev` on Debian or Ubuntu, or `pkg-config` and `libpng` with Homebrew on macOS. These are for the pack builder, not the viewer host. From a bot project that has this shard installed, run:
 
@@ -14,7 +14,7 @@ From this shard's own checkout, use `tools/build-pack.cr` instead.
 
 To layer a resource pack over the vanilla art, add `--resource-pack /path/to/pack.zip`. The ZIP should contain `assets/minecraft/` at its root. Some older packs work; if `pack.mcmeta` declares a different resource format, expect a warning and check the result. Pack overlays and filters aren't supported. Missing or incompatible sprites can fall back to vanilla. Unsafe archive paths, oversized members, and malformed pack metadata stop the build.
 
-Point the viewer's `pack_directory` at the output directory. It contains `atlas.json`, `atlas.png`, `entities.json`, `entities.png`, and `gui/*.png`. Choose a new directory whose parent exists and is on a local filesystem that supports hard links. Keep it out of git, just like the input JAR and ZIP. Regenerate older packs to restore the scene shapes; unrelated textures still work.
+Point the viewer's `pack_directory` at the output directory. It contains `atlas.json`, `atlas.png`, `entities.json`, `entities.png`, and `gui/*.png`. Choose a new directory whose parent exists and is on a local filesystem that supports hard links. Keep it out of git, just like the input JAR and ZIP. Regenerate older packs to restore the scene shapes; unrelated textures still work. The v5 compact atlas needs viewer 0.8.0 or newer, so upgrade the viewer shard and rebuild the bot before loading a regenerated pack.
 
 ## What gets built
 

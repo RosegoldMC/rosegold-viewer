@@ -40,12 +40,12 @@ test("decodes both live protocols and a pack mismatch without terrain", () => {
   assert.equal(decodeBatch(batchBytes({ ...header, protocol: 777 })).protocol, 777);
   const mismatch = { epoch: 1, seq: 1, status: "pack_mismatch", protocol: 775, packProtocol: 777 };
   assert.deepEqual(decodeBatch(batchBytes(mismatch)), mismatch);
-  assert.equal(decodeBatch(batchBytes({ ...mismatch, packProtocol: 776 })).packProtocol, 776);
-  for (const bad of [{ protocol: undefined }, { protocol: 776 }, { packProtocol: undefined }, { packProtocol: "777" }, { control: null }]) {
+  assert.equal(decodeBatch(batchBytes({ ...mismatch, packProtocol: 774 })).packProtocol, 774);
+  for (const bad of [{ protocol: undefined }, { protocol: 774 }, { packProtocol: undefined }, { packProtocol: "777" }, { control: null }]) {
     assert.throws(() => decodeBatch(batchBytes({ ...mismatch, ...bad })), JSON.stringify(bad));
   }
   assert.equal(packMismatchLabel(775, 777), "Texture pack is for 26.3, bot is on 26.1. Build a pack from the 26.1 client JAR.");
-  assert.equal(packMismatchLabel(777, 776), "Texture pack is for protocol 776, bot is on 26.3. Build a pack from the 26.3 client JAR.");
+  assert.equal(packMismatchLabel(777, 774), "Texture pack is for protocol 774, bot is on 26.3. Build a pack from the 26.3 client JAR.");
 });
 
 test("decodes unsigned little-endian states and signed section positions", () => {

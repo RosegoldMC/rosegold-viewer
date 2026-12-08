@@ -398,10 +398,13 @@ describe PackBuilder::Layers do
         pack_path = File.join(dir, "pack.zip")
         write_zip(pack_path, [{ASSETS + "textures/a.png", "x".to_slice}, {"pack.mcmeta", meta.to_slice}])
         client = Archive.new(jar(dir))
+        warnings = IO::Memory.new
         if error
-          expect_raises(Error, error) { Layers.new(client, Archive.new(pack_path, overlay: true)) }
+          expect_raises(Error, error) { Layers.new(client, Archive.new(pack_path, overlay: true), warnings) }
+          warnings.to_s.should be_empty
         else
-          Layers.new(client, Archive.new(pack_path, overlay: true)).overlay.should_not be_nil
+          Layers.new(client, Archive.new(pack_path, overlay: true), warnings).overlay.should_not be_nil
+          warnings.to_s.should eq "Warning: resource pack does not declare 26.3 format 97.1; using compatible assets only.\n"
         end
       end
     end

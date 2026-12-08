@@ -13,17 +13,17 @@ describe RosegoldViewer::PackIndex do
       end
     end
     RosegoldViewer::PackIndex::FILES.size.should eq RosegoldViewer::MINECRAFT_VERSIONS.size * RosegoldViewer::Textures.values.size
-    RosegoldViewer::PackIndex::BASE.should eq "https://cdn.jsdelivr.net/gh/RosegoldMC/rosegold-viewer-packs@v4"
+    RosegoldViewer::PackIndex::BASE.should eq "https://cdn.jsdelivr.net/gh/RosegoldMC/rosegold-viewer-packs@v5"
   end
 
   it "describes a CDN source with subresource integrity values" do
     json = JSON.parse(RosegoldViewer::PackIndex.source_json(777_u32, :ocd).not_nil!)
     json["source"].should eq "ocd"
     json["protocol"].should eq 777
-    json["base"].should eq "https://cdn.jsdelivr.net/gh/RosegoldMC/rosegold-viewer-packs@v4/777/ocd/"
+    json["base"].should eq "https://cdn.jsdelivr.net/gh/RosegoldMC/rosegold-viewer-packs@v5/777/ocd/"
     hex = RosegoldViewer::PackIndex::FILES[{777_u32, "ocd"}]["atlas.png"]
     json["files"]["atlas.png"].should eq "sha256-#{Base64.strict_encode(hex.hexbytes)}"
-    RosegoldViewer::PackIndex.source_json(776_u32, :vanilla).should be_nil
+    RosegoldViewer::PackIndex.source_json(774_u32, :vanilla).should be_nil
   end
 
   if manifest = ENV["ROSEGOLD_VIEWER_PACKS_MANIFEST"]?

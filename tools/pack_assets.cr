@@ -473,7 +473,7 @@ module PackBuilder
       end.join(", ").sub(/, (?=[^,]*\z)/, " or ")
     end
 
-    def initialize(@jar : Archive, @overlay : Archive? = nil)
+    def initialize(@jar : Archive, @overlay : Archive? = nil, warnings : IO = STDERR)
       @archives = overlay ? [overlay, jar] : [jar]
       version = jar.object("version.json") || {} of String => JSON::Any
       release = version["id"]?.try(&.as_s?).try { |id| PATCHES[id]? || id }
@@ -495,7 +495,7 @@ module PackBuilder
           raise Error.new("resource pack has no assets/minecraft files at the archive root")
         end
         if metadata = overlay.object("pack.mcmeta")
-          validate_pack(metadata)
+          validate_pack(metadata, warnings)
         end
       end
     end
@@ -556,7 +556,7 @@ module PackBuilder
       @archives.find { |layer| layer.entries.has_key?(path) }
     end
 
-    private def validate_pack(metadata : Hash(String, JSON::Any)) : Nil
+    private def validate_pack(metadata : Hash(String, JSON::Any), warnings : IO) : Nil
       raise Error.new("resource pack overlays and filters are not supported") if metadata.has_key?("overlays") || metadata.has_key?("filter")
       pack = metadata["pack"]?.try(&.as_h?)
       raise Error.new("pack.mcmeta is missing its pack object") if pack.nil?
@@ -578,7 +578,7 @@ module PackBuilder
       end
       raise Error.new("inverted resource pack format range in pack.mcmeta") if lower > upper
       if (format = @resource_format) && !(lower <= format && format <= upper)
-        STDERR.puts "Warning: resource pack does not declare #{@version} format #{format.join('.')}; using compatible assets only."
+        warnings.puts "Warning: resource pack does not declare #{@version} format #{format.join('.')}; using compatible assets only."
       end
     end
 

@@ -42,17 +42,46 @@ module PackBuilder::Terrain
     end
   end
 
-  record TileRange, min : Int32, max : Int32, faces : Faces, model : String?, variant : Int32?, opaque : Bool do
+  record TileRange, min : Int32, max : Int32, faces : Faces, model : String?, variant : Int32?, opaque : Bool
+
+  # Written as [min, size, faces, model, variant, repeat, opaque] without trailing defaults. A row stands for
+  # `repeat` consecutive ranges of `size` states whose variants count up from `variant`; `faces` indexes the face table.
+  record BlockRow, min : Int32, size : Int32, faces : Int32, model : String?, variant : Int32?, repeat : Int32, opaque : Bool do
     def to_json(json : JSON::Builder)
-      json.object do
-        json.field "min", min
-        json.field "max", max
-        json.field "faces", faces
-        json.field "model", model if model
-        json.field "variant", variant if variant
-        json.field "opaque", true if opaque
+      json.array do
+        json.number min
+        json.number size
+        json.number faces
+        if name = model
+          json.string name
+        end
+        if index = variant
+          json.number index
+        end
+        json.number repeat if repeat > 1 || opaque
+        json.bool true if opaque
       end
     end
+  end
+
+  def self.block_rows(ranges : Array(TileRange)) : Tuple(Array(Faces), Array(BlockRow))
+    face_ids = {} of Faces => Int32
+    rows = [] of BlockRow
+    ranges.each do |range|
+      if (range.variant && !range.model) || (range.opaque && (!range.model || range.variant.nil?))
+        raise Error.new("cannot encode atlas block with missing model or variant")
+      end
+      faces = face_ids[range.faces] ||= face_ids.size
+      size = range.max - range.min + 1
+      last = rows.last?
+      if last && (variant = range.variant) && (base = last.variant) && variant == base + last.repeat && size == last.size &&
+         range.min == last.min + size * last.repeat && faces == last.faces && range.model == last.model && range.opaque == last.opaque
+        rows[-1] = last.copy_with(repeat: last.repeat + 1)
+      else
+        rows << BlockRow.new(range.min, size, faces, range.model, range.variant, 1, range.opaque)
+      end
+    end
+    {face_ids.keys, rows}
   end
 
   record Material, faces : Faces, model : String?, variant : Int32?, opaque : Bool
@@ -616,6 +645,7 @@ module PackBuilder::Terrain
     icons, cubes, omitted, item_count = items(assets, atlas, blocks)
     raise Error.new("client JAR did not yield supported terrain textures") if atlas.blocks.empty? || atlas.images.empty?
     ranges = atlas.ranges
+    face_sets, state_rows = block_rows(ranges)
     columns = Math.max(Math.min(16, atlas.images.size), (atlas.images.size + MAX_ROWS - 1) // MAX_ROWS)
     rows = (atlas.images.size + columns - 1) // columns
     manifest = JSON.build do |json|
@@ -626,7 +656,8 @@ module PackBuilder::Terrain
         json.field "rows", rows
         json.field "registry", {max: registry["max"].as_i, blocks: blocks.map { |block| {block.start, block.name} }}
         json.field "invisible", registry["invisible"]
-        json.field "blocks", ranges
+        json.field "faces", face_sets
+        json.field "blocks", state_rows
         unless atlas.meshes.variants.empty?
           json.field "models", {quads: atlas.meshes.quads, variants: atlas.meshes.variants}
         end
@@ -645,7 +676,7 @@ module PackBuilder::Terrain
     File.write(File.join(output, "atlas.json"), manifest + '\n')
     visible = registry["max"].as_i + 1 - invisible.size
     mapped = atlas.blocks.count { |state, _| !invisible.includes?(state) }
-    puts "Terrain: #{mapped}/#{visible} states mapped (excluding registry-invisible states), #{ranges.size} ranges, #{atlas.images.size} tiles."
+    puts "Terrain: #{mapped}/#{visible} states mapped (excluding registry-invisible states), #{ranges.size} ranges in #{state_rows.size} rows, #{atlas.images.size} tiles."
     mapped_states = stats.delete("mapped states") || 0
     mapped_types = stats.delete("mapped block types") || 0
     gaps = stats.empty? ? "none" : stats.keys.sort!.map { |reason| "#{reason}: #{stats[reason]}" }.join(", ")

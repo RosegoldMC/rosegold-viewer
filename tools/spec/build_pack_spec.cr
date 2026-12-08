@@ -201,7 +201,17 @@ module PackFixture
 
     def state(atlas : JSON::Any, name : String, offset : Int32 = 0) : JSON::Any
       id = atlas["registry"]["blocks"].as_a.find! { |row| row[1].as_s == name }[0].as_i + offset
-      atlas["blocks"].as_a.find! { |row| row["min"].as_i <= id <= row["max"].as_i }
+      atlas["blocks"].as_a.each do |row|
+        min, size = row[0].as_i, row[1].as_i
+        repeat = row[5]?.try(&.as_i) || 1
+        next unless min <= id < min + size * repeat
+        block = {"faces" => atlas["faces"][row[2].as_i]} of String => JSON::Any
+        block["model"] = row[3] if row[3]?
+        block["variant"] = JSON::Any.new(row[4].as_i64 + (id - min) // size) if row[4]?
+        block["opaque"] = row[6] if row[6]?
+        return JSON::Any.new(block)
+      end
+      raise "state #{id} is not mapped"
     end
 
     def sample(atlas : JSON::Any, sheet : Image, tile : JSON::Any, x : Int32, y : Int32)
@@ -225,6 +235,41 @@ module PackFixture
 end
 
 describe PackBuilder do
+  it "writes terrain ranges as compact rows over a shared face table" do
+    pane = [0, 0, 1, 1, 0, 0]
+    range = ->(min : Int32, max : Int32, faces : Array(Int32), model : String?, variant : Int32?, opaque : Bool) do
+      PackBuilder::Terrain::TileRange.new(min, max, faces, model, variant, opaque)
+    end
+    faces, rows = PackBuilder::Terrain.block_rows([
+      range.call(1, 2, pane, "pane", 3, false), range.call(3, 4, pane, "pane", 4, false), range.call(5, 6, pane, "pane", 5, false),
+      range.call(7, 7, pane, "pane", 6, false), range.call(8, 8, pane, "pane", 7, false),
+      range.call(9, 9, [5] * 6, "mesh", 0, true), range.call(10, 10, [5] * 6, "mesh", 1, true),
+      range.call(12, 12, [5] * 6, "mesh", 2, true), range.call(13, 15, pane, nil, nil, false),
+    ])
+    faces.should eq [pane, [5] * 6]
+    rows.to_json.should eq "[[1,2,0,\"pane\",3,3],[7,1,0,\"pane\",6,2],[9,1,1,\"mesh\",0,2,true],[12,1,1,\"mesh\",2,1,true],[13,3,0]]"
+  end
+
+  it "rejects compact rows with missing fields before later positional values" do
+    [
+      {nil, 0, false},
+      {nil, nil, true},
+      {"mesh", nil, true},
+      {nil, 0, true},
+    ].each do |model, variant, opaque|
+      range = PackBuilder::Terrain::TileRange.new(1, 1, [0] * 6, model, variant, opaque)
+      expect_raises(PackBuilder::Error, "missing model or variant") do
+        PackBuilder::Terrain.block_rows([range])
+      end
+    end
+    expect_raises(PackBuilder::Error, "missing model or variant") do
+      PackBuilder::Terrain.block_rows([
+        PackBuilder::Terrain::TileRange.new(1, 1, [0] * 6, nil, 0, false),
+        PackBuilder::Terrain::TileRange.new(2, 2, [0] * 6, nil, 1, false),
+      ])
+    end
+  end
+
   RosegoldViewer::MINECRAFT_VERSIONS.each do |protocol, version|
     max = JSON.parse(File.read(File.join(__DIR__, "../states-#{version}.json")))["max"].as_i
     it "generates the viewer contract for #{version} with exact cube orientation, animation, crops, and composited entity textures" do

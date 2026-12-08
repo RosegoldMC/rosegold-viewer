@@ -14,14 +14,14 @@ The browser builds geometry and draws it directly with WebGL 2. The terrain atla
 
 ## Where packs come from
 
-Once the feed reports the bot's protocol, the browser asks the host for `/pack.json?protocol=<n>`. Without a `pack_directory`, the answer names the chosen pack (`vanilla` or `ocd`) in [rosegold-viewer-packs](https://github.com/RosegoldMC/rosegold-viewer-packs) at tag `v1` on jsDelivr, with the SHA-256 of every file. The browser fetches each file with subresource integrity, no credentials, no referrer, and no redirects, so a changed byte is rejected before it's decoded. The tag is immutable, so jsDelivr serves the files with long-lived cache headers and a reload comes from the browser cache. GUI sprites become blob URLs only after they pass that check.
+Once the feed reports the bot's protocol, the browser asks the host for `/pack.json?protocol=<n>`. Without a `pack_directory`, the answer names the chosen pack (`vanilla` or `ocd`) in [rosegold-viewer-packs](https://github.com/RosegoldMC/rosegold-viewer-packs) at the tag pinned in `PackIndex::BASE` on jsDelivr, with the SHA-256 of every file. The browser fetches each file with subresource integrity, no credentials, no referrer, and no redirects, so a changed byte is rejected before it's decoded. The tag is immutable, so jsDelivr serves the files with long-lived cache headers and a reload comes from the browser cache. GUI sprites become blob URLs only after they pass that check.
 
 With a `pack_directory`, `/pack.json` points at `/local-pack/` and the host serves that directory instead. The page's content security policy allows connections to cdn.jsdelivr.net and images from blob URLs; player skins are always served by the host.
 
 `src/rosegold_viewer/pack_index.cr` holds the pinned hashes. It's generated from the packs repo's `manifest.json`:
 
 ```sh
-crystal run tools/pack-index.cr -- /path/to/rosegold-viewer-packs/manifest.json v1
+crystal run tools/pack-index.cr -- /path/to/rosegold-viewer-packs/manifest.json v4
 ```
 
 Add `--check` to fail instead of writing when the file is stale. A rebuilt pack gets a new tag in the packs repo, then a regenerated index here.

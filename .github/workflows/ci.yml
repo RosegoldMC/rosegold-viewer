@@ -23,7 +23,8 @@ jobs:
       - run: crystal build examples/minimal_bot.cr -o "$RUNNER_TEMP/minimal_bot"
       - name: Type-check single-version consumers
         run: |
-          for version in 26.1 26.3; do
+          versions=$(crystal eval 'require "./src/rosegold_viewer/minecraft_versions"; puts RosegoldViewer::MINECRAFT_VERSIONS.values.join(" ")')
+          for version in $versions; do
             consumer="$RUNNER_TEMP/consumer_${version/./_}.cr"
             printf 'require "rosegold/%s"\nrequire "rosegold-viewer"\nRosegoldViewer.mount(Rosegold::Bot.new(Rosegold::Client.new("localhost"))).enable\n' "$version" > "$consumer"
             CRYSTAL_PATH="$(crystal env CRYSTAL_PATH):src" crystal build --no-codegen "$consumer"

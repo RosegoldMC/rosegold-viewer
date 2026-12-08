@@ -4,7 +4,7 @@
 
 Mount a textured web viewer on a running [Rosegold](https://github.com/RosegoldMC/rosegold.cr) bot. The bot can start headless. Open a browser later to see the terrain it loaded, its hotbar, and nearby entities. If the script permits it, take control from a keyboard or touchscreen and hand the same connection back to the script.
 
-The viewer supports Minecraft Java 26.1 (protocol 775) and 26.3 (protocol 777).
+The viewer supports Minecraft Java 26.1 (protocol 775), 26.3 (protocol 777), and 26.4 (protocol 778).
 
 ## See it run
 
@@ -34,13 +34,13 @@ Add the shard to your bot's `shard.yml`:
 dependencies:
   rosegold-viewer:
     github: RosegoldMC/rosegold-viewer
-    version: ~> 0.6.1
+    version: ~> 0.7.0
 ```
 
-After `shards install`, require Rosegold first (`rosegold/26.1`, `rosegold/26.3`, or `rosegold`). If you already have a `bot`, call `viewer = RosegoldViewer.mount(bot)` and then `viewer.enable` when you want to attach. For a reconnecting script, keep one host outside `Bot.run` and bind each new session to it:
+After `shards install`, require Rosegold first (`rosegold/26.1`, `rosegold/26.3`, `rosegold/26.4`, or `rosegold`). If you already have a `bot`, call `viewer = RosegoldViewer.mount(bot)` and then `viewer.enable` when you want to attach. For a reconnecting script, keep one host outside `Bot.run` and bind each new session to it:
 
 ```crystal
-require "rosegold/26.3"
+require "rosegold/26.4"
 require "rosegold-viewer"
 
 viewer = RosegoldViewer::Host.new
@@ -88,7 +88,7 @@ Texture loading failures appear below the game view. If the renderer can't use t
 To skip the CDN, build a pack from your own Minecraft Java client JAR and point `pack_directory` at it. The host then serves that pack itself and the browser makes no CDN requests. You can layer a resource-pack ZIP over the client textures. After `shards install` and [installing the pack builder prerequisites](tools/README.md#build-a-local-viewer-pack), run this from your bot project:
 
 ```sh
-crystal run lib/rosegold-viewer/tools/build-pack.cr -- /path/to/26.3.jar ./viewer-pack \
+crystal run lib/rosegold-viewer/tools/build-pack.cr -- /path/to/26.4.jar ./viewer-pack \
   --resource-pack /path/to/resource-pack.zip
 export VIEWER_PACK="$PWD/viewer-pack"
 ```

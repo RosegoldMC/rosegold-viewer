@@ -1,4 +1,5 @@
 require "json"
+require "./minecraft_versions"
 require "./player_skins"
 
 module RosegoldViewer
@@ -135,7 +136,7 @@ module RosegoldViewer
     private def species_json : String
       {% begin %}
       case @protocol
-      {% for protocol in [775, 777] %}
+      {% for protocol in MINECRAFT_VERSIONS.keys %}
         {% if version = Rosegold::ENABLED_PROTOCOLS[protocol] %}
           when {{protocol}}_u32
             Minecraft::Data.read_asset({{version + "/entities.json"}})

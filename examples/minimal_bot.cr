@@ -1,4 +1,4 @@
-require "rosegold/26.3"
+require "rosegold/26.4"
 require "../src/rosegold-viewer"
 
 # Usage: crystal run examples/minimal_bot.cr [-- --intervene]

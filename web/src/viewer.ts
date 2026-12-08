@@ -15,7 +15,7 @@ import { GUI_SPRITES } from "./pack-source.js";
 import { loadTexturePack, ProtocolPack, texturePackStatus, type PackLoadState, type TexturePack } from "./texture-pack.js";
 import { ViewerDebug } from "./viewer-debug.js";
 import { bindPairingForm } from "./pairing.js";
-import { packMismatchLabel, type Protocol } from "./protocol.js";
+import { minecraftVersionList, packMismatchLabel, type Protocol } from "./protocol.js";
 
 const canvas = document.querySelector("canvas")!;
 const form = document.querySelector("form")!;
@@ -151,7 +151,7 @@ const labels: Record<FeedStatus, string> = {
   pairing: "Pairing…",
   loading: "Loading current terrain…",
   waiting: "Waiting for the bot…",
-  unsupported: "Terrain viewing requires Minecraft 26.1 or 26.3 support in this build.",
+  unsupported: `Terrain viewing requires Minecraft ${minecraftVersionList()} support in this build.`,
   pack_mismatch: "The viewer pack does not match the bot’s Minecraft version. Build a pack from the matching client JAR.",
   ready: "Connected",
   "rate-limited": "Rate limited. Retrying…",

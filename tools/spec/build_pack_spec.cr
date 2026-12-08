@@ -225,7 +225,8 @@ module PackFixture
 end
 
 describe PackBuilder do
-  { {"26.1", 775, 29872}, {"26.3", 777, 35722} }.each do |version, protocol, max|
+  RosegoldViewer::MINECRAFT_VERSIONS.each do |protocol, version|
+    max = JSON.parse(File.read(File.join(__DIR__, "../states-#{version}.json")))["max"].as_i
     it "generates the viewer contract for #{version} with exact cube orientation, animation, crops, and composited entity textures" do
       PackFixture.with do |f|
         PackBuilder.build(f.client(version, protocol), f.path("pack"))
@@ -403,7 +404,7 @@ describe PackBuilder do
     end
   end
 
-  { {"26.1.2", 775}, {"26.3", 777} }.each do |version, protocol|
+  (RosegoldViewer::MINECRAFT_VERSIONS.to_a + [{775, "26.1.2"}]).each do |protocol, version|
     it "resolves competing modern and legacy bed and sign sources for #{version}" do
       PackFixture.with do |f|
         client = f.client(version, protocol, f.native_special)

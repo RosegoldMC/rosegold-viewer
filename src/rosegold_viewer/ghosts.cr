@@ -1,4 +1,5 @@
 require "json"
+require "./minecraft_versions"
 require "./session_overlay"
 
 module RosegoldViewer
@@ -44,10 +45,13 @@ module RosegoldViewer
     getter sections = Hash(Position, Section).new
 
     private alias Block = {UInt16, Array({String, Array(String)})}
-    private STATE_TABLES = {
-      775_u32 => {{ read_file("#{__DIR__}/../../tools/states-26.1.json") }},
-      777_u32 => {{ read_file("#{__DIR__}/../../tools/states-26.3.json") }},
-    }
+    {% begin %}
+      private STATE_TABLES = {
+        {% for protocol, release in MINECRAFT_VERSIONS %}
+          {{protocol}}_u32 => {{ read_file("#{__DIR__}/../../tools/states-#{release.id}.json") }},
+        {% end %}
+      }
+    {% end %}
 
     @catalogs = Hash(UInt32, Hash(String, Block)).new
 

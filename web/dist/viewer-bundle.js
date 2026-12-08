@@ -3353,7 +3353,7 @@ exports.minecraftVersions = void 0;
 exports.isProtocol = isProtocol;
 exports.packMismatchLabel = packMismatchLabel;
 exports.minecraftVersionList = minecraftVersionList;
-exports.minecraftVersions = { 775: "26.1", 777: "26.3", 778: "26.4" };
+exports.minecraftVersions = { 775: "26.1", 776: "26.2", 777: "26.3", 778: "26.4" };
 function isProtocol(value) {
     return typeof value === "number" && Object.hasOwn(exports.minecraftVersions, value);
 }
@@ -3894,10 +3894,12 @@ function parseManifest(value) {
     if (!Array.isArray(blocks) || blocks.length > exports.MAX_RANGES)
         throw new Error("Invalid atlas blocks");
     const meshes = parseMeshes(root.models);
+    let faceSets;
     const ranges = [];
     const legacy = new Set();
-    for (const block of blocks) {
-        const { min, max, faces, model, variant, opaque } = (block ?? {});
+    const addRange = (min, max, faces, model, variant, opaque) => {
+        if (ranges.length === exports.MAX_RANGES)
+            throw new Error("Invalid atlas blocks");
         if (!isInt(min, 0, 65535) || !isInt(max, min, 65535))
             throw new Error("Invalid atlas state range");
         if (!Array.isArray(faces) || faces.length < 6 || faces.length > (model === "mesh" ? MAX_MESH_TEXTURES : 6)
@@ -3932,6 +3934,22 @@ function parseManifest(value) {
             range.opaque = opaque;
         }
         ranges.push(range);
+    };
+    for (const block of blocks) {
+        if (!Array.isArray(block)) {
+            const { min, max, faces, model, variant, opaque } = (block ?? {});
+            addRange(min, max, faces, model, variant, opaque);
+            continue;
+        }
+        faceSets ??= parseFaceSets(root.faces, columns * rows);
+        const [min, size, face, model, variant, repeat = 1, opaque] = block;
+        if (block.length < 3 || block.length > 7 || !isInt(min, 0, 65535) || !isInt(size, 1, 65536)
+            || !isInt(repeat, 1, 65536) || min + size * repeat > 65536 || !isInt(face, 0, faceSets.length - 1)
+            || (repeat > 1 && !isInt(variant, 0, 65535)))
+            throw new Error("Invalid atlas block run");
+        for (let i = 0; i < repeat; i++) {
+            addRange(min + i * size, min + (i + 1) * size - 1, faceSets[face], model, i === 0 ? variant : variant + i, opaque);
+        }
     }
     ranges.sort((a, b) => a.min - b.min);
     for (let i = 1; i < ranges.length; i++)
@@ -3941,6 +3959,12 @@ function parseManifest(value) {
     return { protocol, columns, rows, ranges: legacy.size ? ranges.filter(range => !legacy.has(range)) : ranges, meshes, breakStages: parseBreakStages(root.breakStages, tiles),
         itemIcons: parseItemIcons(root.itemIcons, tiles), itemBlocks: parseItemBlocks(root.itemBlocks, tiles), animations: parseAnimations(root.animations, tiles),
         registry: parseRegistry(root.registry), invisible: parseInvisible(root.invisible) };
+}
+function parseFaceSets(value, tiles) {
+    if (!Array.isArray(value) || value.length > exports.MAX_RANGES || !value.every(faces => Array.isArray(faces)
+        && faces.length >= 6 && faces.length <= MAX_MESH_TEXTURES && faces.every(tile => isInt(tile, exports.NO_TILE, tiles - 1))))
+        throw new Error("Invalid atlas faces");
+    return value;
 }
 function parseMeshes(value) {
     if (value === undefined)

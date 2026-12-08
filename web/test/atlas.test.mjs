@@ -17,7 +17,7 @@ test("parses and looks up state ranges, rejecting malformed manifests", () => {
   const wide = parseManifest({ ...manifest, columns: 64, rows: 64,
     blocks: [{ min: 5, max: 5, faces: Array(6).fill(4095) }] });
   assert.deepEqual(lookupTiles(wide)(5), Array(6).fill(4095));
-  for (const bad of [{ ...manifest, protocol: 776 }, { ...manifest, columns: 65 }, { ...manifest, rows: 65 },
+  for (const bad of [{ ...manifest, protocol: 774 }, { ...manifest, columns: 65 }, { ...manifest, rows: 65 },
     { ...manifest, blocks: [{ min: 1, max: 1, faces: [2, 0, 0, 0, 0, 0] }] },
     { ...manifest, blocks: [{ min: 1, max: 4, faces: Array(6).fill(0) }, { min: 4, max: 5, faces: Array(6).fill(0) }] }]) {
     assert.throws(() => parseManifest(bad));
@@ -215,6 +215,8 @@ test("verified full opaque meshes cull neighbors without changing old manifests 
   ] };
   const atlas = await loadAtlas(deps({ json }));
   assert.equal(atlas.opaqueFor(2), true);
+  const compact = parseManifest({ ...json, faces: [Array(6).fill(0)], blocks: [[1, 1, 0], [2, 1, 0, "mesh", 0, 1, true], [3, 1, 0, "mesh", 0]] });
+  assert.deepEqual([1, 2, 3].map(lookupOpaque(compact)), [false, true, false]);
   for (const state of [0, 1, 3, 4, -1, 65536, 1.5]) assert.equal(atlas.opaqueFor(state), false);
   assert.equal(lookupOpaque(parseManifest(manifest))(5), false);
   const { Terrain, VERTEX_STRIDE, cellIndex } = load("terrain");
@@ -261,4 +263,57 @@ test("rejects oversized or malformed local meshes and broken face bindings", () 
     ].map(bad => ({ ...meshPack, models: { ...meshPack.models, ...bad } })),
   ];
   for (const input of invalid) assert.throws(() => parseManifest(input), /atlas (mesh|quad)/);
+});
+
+test("compact block rows expand to the same ranges as block objects", () => {
+  const pane = [0, 0, 1, 1, 0, 0];
+  const faces = [pane, [0, 1, -1, -1, 0, 1], [-1, 1, -1, -1, -1, -1], Array(6).fill(-1)];
+  const objects = parseManifest({ ...meshPack, blocks: [
+    { min: 1, max: 2, faces: pane, model: "pane", variant: 3 },
+    { min: 3, max: 4, faces: pane, model: "pane", variant: 4 },
+    { min: 5, max: 6, faces: pane, model: "pane", variant: 5 },
+    ...meshPack.blocks,
+    { min: 9, max: 12, faces: [0, 1, -1, -1, 0, 1] },
+    { min: 13, max: 13, faces: pane, model: "glass" },
+  ] });
+  const rows = parseManifest({ ...meshPack, faces, blocks: [
+    [1, 2, 0, "pane", 3, 3], [7, 1, 2, "mesh", 0], [8, 1, 3, "mesh", 1], [9, 4, 1], [13, 1, 0, "glass"],
+  ] });
+  assert.deepEqual(rows.ranges, objects.ranges);
+  for (const lookup of [lookupTiles, lookupModels, lookupVariants, lookupOpaque]) {
+    const [fromObjects, fromRows] = [lookup(objects), lookup(rows)];
+    for (let state = 0; state < 16; state++) assert.deepEqual(fromRows(state), fromObjects(state), `${lookup.name} ${state}`);
+  }
+  const legacy = parseManifest({ ...manifest, faces: [Array(6).fill(0)], blocks: [[1, 2, 0, "slab", 0, 2], [5, 1, 0]] });
+  assert.deepEqual(legacy.ranges.map(({ min, max }) => [min, max]), [[5, 5]]);
+});
+
+test("shared face tables are only validated when compact rows reference them", () => {
+  const expected = parseManifest(manifest).ranges;
+  for (const faces of [null, "unrelated", {}, [[2, 0, 0, 0, 0, 0]], [Array(6).fill(0), [null]]]) {
+    assert.deepEqual(parseManifest({ ...manifest, faces }).ranges, expected);
+    assert.throws(() => parseManifest({ ...manifest, faces, blocks: [...manifest.blocks, [7, 1, 0]] }), /Invalid atlas faces/);
+  }
+});
+
+test("compact block rows are bounded and strictly parsed", () => {
+  const pane = [0, 0, 1, 1, 0, 0];
+  const valid = { ...manifest, faces: [pane], blocks: [[1, 1, 0]] };
+  assert.equal(parseManifest(valid).ranges.length, 1);
+  for (const [faces, blocks] of [
+    [undefined, [[1, 1, 0]]], [[pane], [[1, 1, 1]]], [[pane], [[1, 0, 0]]], [[pane], [[1, 1]]],
+    [[pane], [[1, 1, 0, "pane", 0, 1, false, 0]]], [[pane], [[-1, 1, 0]]], [[pane], [[65535, 2, 0]]],
+    [[pane], [[1, 1, 0, "pane", undefined, 2]]], [[pane], [[1, 1, 0, "glass", 0, 2]]], [[pane], [[1, 1, 0, "pane", 15, 2]]],
+    [[pane], [[1, 1, 0, "pane", 0, 0]]], [[pane], [[1, 2, 0], [2, 1, 0]]], [[[2, 0, 0, 0, 0, 0]], [[1, 1, 0]]],
+    [[pane, 1], [[1, 1, 0]]], [[pane, [null]], [[1, 1, 0]]], [[pane, Array(17).fill(0)], [[1, 1, 0]]], [{}, [[1, 1, 0]]], [[pane], [[0, 1, 0, "pane", 0, 65536]]],
+    [[pane], [[0, 1, 0, "mesh", 0, 2]]],
+  ]) {
+    assert.throws(() => parseManifest({ ...manifest, faces, blocks }), undefined, JSON.stringify(blocks));
+  }
+  const many = parseManifest({ ...manifest, faces: [pane], blocks: [[0, 1, 0, "pane", 0, 16], [16, 65520, 0]] });
+  assert.equal(many.ranges.length, 17);
+  const empty = { ...manifest, models: { quads: [], variants: Array(8).fill([false, []]) }, faces: [Array(6).fill(-1)] };
+  const rows = length => Array.from({ length }, (_, i) => [i * 8, 1, 0, "mesh", 0, 8]);
+  assert.equal(parseManifest({ ...empty, blocks: rows(8192) }).ranges.length, 65536);
+  assert.throws(() => parseManifest({ ...empty, blocks: [...rows(8191), [65528, 1, 0, "mesh", 0, 7], [65535, 1, 0], [0, 1, 0]] }), /blocks/);
 });

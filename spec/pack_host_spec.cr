@@ -105,7 +105,7 @@ describe RosegoldViewer::Host do
           response.status_code.should eq 200
           response.headers["Content-Type"].should eq "application/json"
           response.body.should eq RosegoldViewer::PackIndex.source_json(protocol, textures)
-          JSON.parse(response.body)["base"].should eq "https://cdn.jsdelivr.net/gh/RosegoldMC/rosegold-viewer-packs@v4/#{protocol}/#{textures.key}/"
+          JSON.parse(response.body)["base"].should eq "https://cdn.jsdelivr.net/gh/RosegoldMC/rosegold-viewer-packs@v5/#{protocol}/#{textures.key}/"
           get(pairing.url, "/local-pack/atlas.png").status_code.should eq 404
         ensure
           host.disable
@@ -119,7 +119,7 @@ describe RosegoldViewer::Host do
     pairing = host.enable.not_nil!
     begin
       JSON.parse(get(pairing.url, "/pack.json?protocol=777").body)["source"].should eq "vanilla"
-      ["/pack.json", "/pack.json?protocol=776", "/pack.json?protocol=0777", "/pack.json?protocol=777&x=1", "/pack.json?protocol=abc"].each do |path|
+      ["/pack.json", "/pack.json?protocol=774", "/pack.json?protocol=0777", "/pack.json?protocol=777&x=1", "/pack.json?protocol=abc"].each do |path|
         get(pairing.url, path).status_code.should eq 404
       end
     ensure

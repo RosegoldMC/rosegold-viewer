@@ -1,4 +1,4 @@
-export const minecraftVersions = { 775: "26.1", 777: "26.3", 778: "26.4" } as const;
+export const minecraftVersions = { 775: "26.1", 776: "26.2", 777: "26.3", 778: "26.4" } as const;
 export type Protocol = keyof typeof minecraftVersions;
 
 export function isProtocol(value: unknown): value is Protocol {

@@ -5,7 +5,7 @@ description: Add Rosegold Viewer to a Crystal bot, pick its textures, and open t
 
 # Getting started
 
-You need Crystal 1.17 or newer and a Rosegold bot for Minecraft Java 26.1, 26.3, or 26.4. The viewer runs inside that bot process, so there's nothing else to deploy.
+You need Crystal 1.17 or newer and a Rosegold bot for Minecraft Java 26.1, 26.2, 26.3, or 26.4. The viewer runs inside that bot process, so there's nothing else to deploy.
 
 ## 1. Add the shard
 
@@ -15,7 +15,7 @@ In your bot's `shard.yml`:
 dependencies:
   rosegold-viewer:
     github: RosegoldMC/rosegold-viewer
-    version: ~> 0.7.0
+    version: ~> 0.8.0
 ```
 
 Then run `shards install`.
@@ -24,7 +24,7 @@ Then run `shards install`.
 
 By default the browser downloads vanilla Minecraft textures for the bot's version from cdn.jsdelivr.net and checks each file against a hash pinned in the shard. Pass `textures: :ocd` to `Host.new` or `RosegoldViewer.mount` for the "re-OCD pack v1.21.7" by disco and Sanhoshi instead. Minecraft textures © Mojang.
 
-If the browser can't reach the CDN, build a local pack instead. Use your own Minecraft Java 26.1.x (26.1 through 26.1.2), 26.3, or 26.4 client JAR from the launcher's `versions` folder, such as `versions/26.1.2/26.1.2.jar` or `versions/26.4/26.4.jar`. The pack must match the bot's connection version.
+If the browser can't reach the CDN, build a local pack instead. Use your own Minecraft Java 26.1.x (26.1 through 26.1.2), 26.2, 26.3, or 26.4 client JAR from the launcher's `versions` folder, such as `versions/26.1.2/26.1.2.jar` or `versions/26.4/26.4.jar`. The pack must match the bot's connection version.
 
 ```sh
 crystal run lib/rosegold-viewer/tools/build-pack.cr -- /path/to/26.4.jar ./viewer-pack
@@ -39,7 +39,7 @@ The builder needs `pkg-config` and libpng development files (`libpng-dev` on Deb
 
 Require Rosegold first, then the shard:
 
-Use `require "rosegold/26.1"`, `require "rosegold/26.3"`, or `require "rosegold/26.4"` for one version, or `require "rosegold"` for every version Rosegold supports. The viewer runs on 26.1, 26.3 and 26.4.
+Use `require "rosegold/26.1"`, `require "rosegold/26.2"`, `require "rosegold/26.3"`, or `require "rosegold/26.4"` for one version, or `require "rosegold"` for every version Rosegold supports. The viewer runs on 26.1, 26.2, 26.3 and 26.4.
 
 ```crystal
 require "rosegold/26.4"

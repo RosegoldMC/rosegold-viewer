@@ -1,5 +1,6 @@
 require "compress/zip"
 require "json"
+require "../src/rosegold_viewer/minecraft_versions"
 
 @[Link("png", pkg_config: "libpng")]
 lib LibPNG
@@ -22,9 +23,8 @@ lib LibPNG
 end
 
 module PackBuilder
-  VERSIONS = {"26.1" => {775, {84_i64, 0_i64}}, "26.3" => {777, {97_i64, 1_i64}}}
-  RELEASES = {"26.1" => "26.1", "26.1.1" => "26.1", "26.1.2" => "26.1", "26.3" => "26.3"}
-  ASSETS   = "assets/minecraft/"
+  PATCHES = {"26.1.1" => "26.1", "26.1.2" => "26.1"}
+  ASSETS  = "assets/minecraft/"
 
   alias Color = Tuple(UInt8, UInt8, UInt8, UInt8)
 
@@ -465,17 +465,28 @@ module PackBuilder
     getter version : String
     getter protocol : Int32
 
-    @resource_format : Tuple(Int64, Int64)
+    @resource_format : Tuple(Int64, Int64)?
+
+    def self.supported_jars : String
+      RosegoldViewer::MINECRAFT_VERSIONS.map do |protocol, release|
+        ([release] + PATCHES.keys.select { |id| PATCHES[id] == release }).join(", ") + " (#{protocol})"
+      end.join(", ").sub(/, (?=[^,]*\z)/, " or ")
+    end
 
     def initialize(@jar : Archive, @overlay : Archive? = nil)
       @archives = overlay ? [overlay, jar] : [jar]
       version = jar.object("version.json") || {} of String => JSON::Any
-      release = version["id"]?.try(&.as_s?).try { |id| RELEASES[id]? }
-      unless release && version["protocol_version"]?.try(&.as_i64?) == VERSIONS[release][0]
-        raise Error.new("expected a Minecraft Java 26.1, 26.1.1, 26.1.2 (775) or 26.3 (777) client JAR")
+      release = version["id"]?.try(&.as_s?).try { |id| PATCHES[id]? || id }
+      protocol = RosegoldViewer::MINECRAFT_VERSIONS.key_for?(release) if release
+      unless release && protocol && version["protocol_version"]?.try(&.as_i64?) == protocol
+        raise Error.new("expected a Minecraft Java #{Layers.supported_jars} client JAR")
       end
       @version = release
-      @protocol, @resource_format = VERSIONS[release]
+      @protocol = protocol
+      if (pack_version = version["pack_version"]?.try(&.as_h?)) &&
+         (major = pack_version["resource_major"]?.try(&.as_i64?)) && (minor = pack_version["resource_minor"]?.try(&.as_i64?))
+        @resource_format = {major, minor}
+      end
       unless jar.entries.has_key?(ASSETS + "blockstates/stone.json")
         raise Error.new("client JAR has no Minecraft blockstate assets; use the launcher client JAR, not a server JAR")
       end
@@ -566,8 +577,8 @@ module PackBuilder
         end
       end
       raise Error.new("inverted resource pack format range in pack.mcmeta") if lower > upper
-      unless lower <= @resource_format && @resource_format <= upper
-        STDERR.puts "Warning: resource pack does not declare #{@version} format #{@resource_format.join('.')}; using compatible assets only."
+      if (format = @resource_format) && !(lower <= format && format <= upper)
+        STDERR.puts "Warning: resource pack does not declare #{@version} format #{format.join('.')}; using compatible assets only."
       end
     end
 

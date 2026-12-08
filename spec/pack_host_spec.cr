@@ -96,7 +96,7 @@ describe RosegoldViewer::Host do
   end
 
   it "describes the CDN pack for the requested protocol and texture choice" do
-    {775_u32, 777_u32}.each do |protocol|
+    RosegoldViewer::MINECRAFT_VERSIONS.each_key.map(&.to_u32).each do |protocol|
       {RosegoldViewer::Textures::Vanilla, RosegoldViewer::Textures::Ocd}.each do |textures|
         host = RosegoldViewer::Host.new(textures: textures)
         pairing = host.enable.not_nil!
@@ -105,7 +105,7 @@ describe RosegoldViewer::Host do
           response.status_code.should eq 200
           response.headers["Content-Type"].should eq "application/json"
           response.body.should eq RosegoldViewer::PackIndex.source_json(protocol, textures)
-          JSON.parse(response.body)["base"].should eq "https://cdn.jsdelivr.net/gh/RosegoldMC/rosegold-viewer-packs@v3/#{protocol}/#{textures.key}/"
+          JSON.parse(response.body)["base"].should eq "https://cdn.jsdelivr.net/gh/RosegoldMC/rosegold-viewer-packs@v4/#{protocol}/#{textures.key}/"
           get(pairing.url, "/local-pack/atlas.png").status_code.should eq 404
         ensure
           host.disable

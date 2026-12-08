@@ -1,7 +1,8 @@
 require "json"
+require "../src/rosegold_viewer/minecraft_versions"
 
 module PackIndexGenerator
-  PROTOCOLS = %w(775 777)
+  PROTOCOLS = RosegoldViewer::MINECRAFT_VERSIONS.keys.map(&.to_s)
   PACKS     = %w(vanilla ocd)
   OUTPUT    = File.expand_path("../src/rosegold_viewer/pack_index.cr", __DIR__)
 

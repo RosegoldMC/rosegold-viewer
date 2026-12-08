@@ -146,7 +146,7 @@ const labels = {
     pairing: "Pairing…",
     loading: "Loading current terrain…",
     waiting: "Waiting for the bot…",
-    unsupported: "Terrain viewing requires Minecraft 26.1 or 26.3 support in this build.",
+    unsupported: `Terrain viewing requires Minecraft ${(0, protocol_js_1.minecraftVersionList)()} support in this build.`,
     pack_mismatch: "The viewer pack does not match the bot’s Minecraft version. Build a pack from the matching client JAR.",
     ready: "Connected",
     "rate-limited": "Rate limited. Retrying…",
@@ -3352,7 +3352,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.minecraftVersions = void 0;
 exports.isProtocol = isProtocol;
 exports.packMismatchLabel = packMismatchLabel;
-exports.minecraftVersions = { 775: "26.1", 777: "26.3" };
+exports.minecraftVersionList = minecraftVersionList;
+exports.minecraftVersions = { 775: "26.1", 777: "26.3", 778: "26.4" };
 function isProtocol(value) {
     return typeof value === "number" && Object.hasOwn(exports.minecraftVersions, value);
 }
@@ -3360,6 +3361,10 @@ function packMismatchLabel(protocol, packProtocol) {
     const bot = exports.minecraftVersions[protocol];
     const pack = isProtocol(packProtocol) ? exports.minecraftVersions[packProtocol] : `protocol ${packProtocol}`;
     return `Texture pack is for ${pack}, bot is on ${bot}. Build a pack from the ${bot} client JAR.`;
+}
+function minecraftVersionList() {
+    const releases = Object.values(exports.minecraftVersions);
+    return releases.length > 1 ? `${releases.slice(0, -1).join(", ")} or ${releases.at(-1)}` : releases.join("");
 }
   },
   "./wire.js": (require, exports) => {

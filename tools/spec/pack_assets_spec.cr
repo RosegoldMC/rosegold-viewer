@@ -53,7 +53,7 @@ def write_zip(path : String, files : Array(Tuple(String, Bytes)), method = Compr
 end
 
 def version_json(id = "26.3", protocol = 777) : Bytes
-  %({"id":"#{id}","protocol_version":#{protocol}}).to_slice
+  %({"id":"#{id}","protocol_version":#{protocol},"pack_version":{"resource_major":97,"resource_minor":1}}).to_slice
 end
 
 def jar(dir : String, extra = [] of Tuple(String, Bytes), name = "client.jar") : String
@@ -260,6 +260,17 @@ describe PackBuilder::Layers do
     end
   end
 
+  it "accepts each supported release JAR" do
+    scratch do |dir|
+      RosegoldViewer::MINECRAFT_VERSIONS.each do |protocol, release|
+        path = File.join(dir, "#{release}.jar")
+        write_zip(path, [{"version.json", version_json(release, protocol)}, {ASSETS + "blockstates/stone.json", "{}".to_slice}])
+        layers = Layers.new(Archive.new(path))
+        {layers.version, layers.protocol}.should eq({release, protocol})
+      end
+    end
+  end
+
   it "maps known 26.1 patch JARs to the 26.1 release" do
     scratch do |dir|
       {"26.1.1", "26.1.2"}.each do |id|
@@ -354,6 +365,28 @@ describe PackBuilder::Layers do
       ensure
         overlay.close
         client.close
+      end
+    end
+  end
+
+  it "warns only when the pack format excludes the client JAR resource version" do
+    scratch do |dir|
+      {96 => true, 97 => false}.each do |format, warns|
+        pack_path = File.join(dir, "pack.zip")
+        write_zip(pack_path, [{ASSETS + "textures/a.png", "x".to_slice},
+                              {"pack.mcmeta", {pack: {pack_format: format}}.to_json.to_slice}])
+        code = <<-CRYSTAL
+          require "./pack_assets"
+          PackBuilder::Layers.new(PackBuilder::Archive.new(ARGV[0]), PackBuilder::Archive.new(ARGV[1], overlay: true))
+          CRYSTAL
+        errors = IO::Memory.new
+        status = Process.run("crystal", ["eval", code, "--", jar(dir), pack_path], chdir: File.expand_path("..", __DIR__), error: errors)
+        status.success?.should be_true, errors.to_s
+        if warns
+          errors.to_s.should eq "Warning: resource pack does not declare 26.3 format 97.1; using compatible assets only.\n"
+        else
+          errors.to_s.should be_empty
+        end
       end
     end
   end

@@ -1,4 +1,4 @@
-export const minecraftVersions = { 775: "26.1", 777: "26.3" } as const;
+export const minecraftVersions = { 775: "26.1", 777: "26.3", 778: "26.4" } as const;
 export type Protocol = keyof typeof minecraftVersions;
 
 export function isProtocol(value: unknown): value is Protocol {
@@ -9,4 +9,9 @@ export function packMismatchLabel(protocol: Protocol, packProtocol: number): str
   const bot = minecraftVersions[protocol];
   const pack = isProtocol(packProtocol) ? minecraftVersions[packProtocol] : `protocol ${packProtocol}`;
   return `Texture pack is for ${pack}, bot is on ${bot}. Build a pack from the ${bot} client JAR.`;
+}
+
+export function minecraftVersionList(): string {
+  const releases: string[] = Object.values(minecraftVersions);
+  return releases.length > 1 ? `${releases.slice(0, -1).join(", ")} or ${releases.at(-1)}` : releases.join("");
 }

@@ -28,6 +28,7 @@ function viewer() {
     get(_target, name) {
       if (name === "bindPairingForm") return () => ({ restore: noop, rejected: noop, paired: noop });
       if (name === "texturePackStatus") return () => "Texture status";
+      if (name === "minecraftVersionList") return () => "26.1 or 26.3";
       if (name === "GUI_SPRITES") return [];
       if (name === "drawItemIcon") return noop;
       return class {

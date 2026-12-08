@@ -1,6 +1,8 @@
+require "./minecraft_versions"
+
 module RosegoldViewer
   def self.supports_protocol?(protocol : UInt32) : Bool
-    {775_u32, 777_u32}.includes?(protocol) && Rosegold::Client::SUPPORTED_PROTOCOLS.includes?(protocol)
+    MINECRAFT_VERSIONS.keys.any? { |supported| supported.to_u32 == protocol } && Rosegold::Client::SUPPORTED_PROTOCOLS.includes?(protocol)
   end
 
   def self.pack_matches?(protocol : UInt32, pack_protocol : Float64?) : Bool

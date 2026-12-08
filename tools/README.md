@@ -2,12 +2,12 @@
 
 The viewer downloads vanilla or oCd textures from jsDelivr by default. Build a local pack when the browser can't reach the CDN, or to use your own resource pack.
 
-You'll need Crystal, libpng development files, and a Minecraft Java 26.1, 26.1.1 or 26.1.2 (protocol 775) or 26.3 (protocol 777) client JAR. Use the version your bot connects with. Look for `versions/26.1.2/26.1.2.jar` (or the 26.1 or 26.1.1 equivalent) or `versions/26.3/26.3.jar` in your launcher's game folder. The server JAR doesn't have the textures. The builder reads the JAR as a ZIP and doesn't run Java or contact any servers.
+You'll need Crystal, libpng development files, and a Minecraft Java 26.1, 26.1.1 or 26.1.2 (protocol 775), 26.3 (protocol 777), or 26.4 (protocol 778) client JAR. Use the version your bot connects with. Look for `versions/26.1.2/26.1.2.jar` (or the 26.1 or 26.1.1 equivalent), `versions/26.3/26.3.jar`, or `versions/26.4/26.4.jar` in your launcher's game folder. The server JAR doesn't have the textures. The builder reads the JAR as a ZIP and doesn't run Java or contact any servers.
 
 Install `pkg-config` and `libpng-dev` on Debian or Ubuntu, or `pkg-config` and `libpng` with Homebrew on macOS. These are for the pack builder, not the viewer host. From a bot project that has this shard installed, run:
 
 ```sh
-crystal run lib/rosegold-viewer/tools/build-pack.cr -- /path/to/versions/26.3/26.3.jar /path/to/new-pack
+crystal run lib/rosegold-viewer/tools/build-pack.cr -- /path/to/versions/26.4/26.4.jar /path/to/new-pack
 ```
 
 From this shard's own checkout, use `tools/build-pack.cr` instead.
@@ -33,7 +33,25 @@ crystal spec tools/spec
 
 The tests generate their own images and ZIPs. They don't need a Minecraft installation or a resource pack.
 
-`states-26.1.json` and `states-26.3.json` record protocol state IDs, property order, and opaque/invisible flags. They contain no model selections or texture bindings. The builder writes those to your local `atlas.json` with the geometry it reads from your JAR and optional ZIP. The shard does not embed models or artwork. By default, the browser downloads them from the packs repository through jsDelivr. Only serve a generated pack where you have permission to share its contents.
+The `states-<version>.json` files record protocol state IDs, property order, and opaque/invisible flags. They contain no model selections or texture bindings. The builder writes those to your local `atlas.json` with the geometry it reads from your JAR and optional ZIP. The shard does not embed models or artwork. By default, the browser downloads them from the packs repository through jsDelivr. Only serve a generated pack where you have permission to share its contents.
+
+## Block state tables
+
+`state-table.cr` regenerates a `states-<version>.json` from the matching Minecraft Java server JAR, the server download listed in Mojang's version JSON. It unpacks the bundled classpath, checks each library against the bundle's SHA-256 list, and runs `state-table/StateTable.java` with Java 25 or newer to boot the vanilla registries. Opaque states are solid-render states without a block entity or fluid; invisible states use the invisible render shape and aren't liquids.
+
+```sh
+crystal run tools/state-table.cr -- /path/to/server.jar
+crystal run tools/state-table.cr -- /path/to/server.jar --check
+```
+
+The first command writes `tools/states-<version>.json`, and `--check` fails if the committed table differs. The server JAR is only run locally to read its registries; it starts no server.
+
+## Adding a Minecraft version
+
+1. Add the protocol and release to `MINECRAFT_VERSIONS` in `src/rosegold_viewer/minecraft_versions.cr` and to `minecraftVersions` in `web/src/protocol.ts`, then run `npm run build` in `web/`. `spec/minecraft_versions_spec.cr` checks that the two lists, the state tables, and the pack index agree.
+2. Generate the state table with `state-table.cr`.
+3. Build `vanilla` and `ocd` packs into a new rosegold-viewer-packs tag, then regenerate the pack index below.
+4. Update the version prose in `README.md` and `docs/`. CI reads its single-version consumer list from `MINECRAFT_VERSIONS`.
 
 ## Pack index
 

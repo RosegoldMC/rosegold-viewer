@@ -12,6 +12,7 @@ private class FeedSpecClient < Rosegold::Client
   end
 
   def replace_connection(protocol : UInt32 = 777_u32) : Nil
+    Rosegold::Client.protocol_version = protocol
     @connection = Rosegold::Connection::Client.new(Minecraft::IO::Memory.new, Rosegold::ProtocolState::PLAY, protocol, self)
     set_protocol_state(Rosegold::ProtocolState::PLAY)
   end
@@ -225,6 +226,8 @@ private class UnboundedViewerGhosts
 end
 
 describe RosegoldViewer::Feed do
+  after_each { Rosegold::Client.reset_protocol_version! }
+
   it "sends a detached HUD on changes and on a new epoch" do
     client = FeedSpecClient.new
     feed = SpecFeed.new

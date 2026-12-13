@@ -257,7 +257,7 @@ test("layer draws opaque entities before blended outer layers with depth writes 
   assert.equal(layer.lastDraw.entities, 5);
   assert.equal(layer.lastDraw.skipped, 0, "item without an atlas icon gets a neutral marker, not an invented texture");
   const names = env.calls.map(c => c[0]);
-  const draws = names.reduce((out, n, i) => n === "drawArrays" ? [...out, i] : out, []);
+  const draws = names.reduce((out, n, i) => n === "drawArrays" || n === "drawArraysInstanced" ? [...out, i] : out, []);
   const blendAt = names.indexOf("enable", 0);
   assert.ok(draws.length >= 3);
   const enableBlend = env.calls.findIndex(c => c[0] === "enable" && c[1] === "BLEND");
@@ -332,7 +332,7 @@ test("13 visible custom skins are each fetched once with no fallback flicker", a
   const { env, layer, context } = drawable({ skinSource: async key => { requested.push(key); return { width: 64, height: 64, data: new Uint8Array(64 * 64 * 4) }; } });
   const keys = Array.from({ length: 13 }, (_, i) => `a${i.toString(16)}`);
   layer.replaceAll(keys.map((skin, i) => ({ id: i + 1, kind: "player", x: i, y: 0, z: 3, yaw: 0, pitch: 0, skin })));
-  const frame = () => { env.calls.length = 0; layer.draw(context); return env.calls.filter(c => c[0] === "drawArrays").length; };
+  const frame = () => { env.calls.length = 0; layer.draw(context); return env.calls.filter(c => c[0] === "drawArraysInstanced").length; };
   for (let i = 0; i < 4; i++) { frame(); await new Promise(r => setTimeout(r, 0)); }
   assert.ok(requested.length <= 13);
   const settled = frame();
@@ -391,4 +391,35 @@ test("an unknown stack is drawn as a neutral marker", () => {
     assert.equal(data[i * 8 + 3], -1, "marker uses the untextured path");
     assert.ok(Math.abs(data[i * 8 + 5] - data[i * 8 + 6]) < 1e-6 && Math.abs(data[i * 8 + 6] - data[i * 8 + 7]) < 1e-6, "neutral grey");
   }
+});
+
+test("offscreen dropped items do not keep the layer animating, visible ones do", () => {
+  const { layer, context } = drawable();
+  const view = new Float32Array(16);
+  view[0] = 1; view[5] = 1; view[10] = 1; view[11] = 1;
+  const seen = { ...context, camera: view };
+  layer.replaceAll([{ id: 1, kind: "item", x: 50, y: 0, z: 3, yaw: 0, pitch: 0, item: "wheat", count: 1 }]);
+  layer.draw(seen);
+  assert.equal(layer.animating, false, "item far to the side is offscreen");
+  layer.replaceAll([{ id: 1, kind: "item", x: 0, y: 0, z: 3, yaw: 0, pitch: 0, item: "wheat", count: 1 }]);
+  layer.draw(seen);
+  assert.equal(layer.animating, true, "item in view keeps bobbing");
+  layer.replaceAll([{ id: 1, kind: "item", x: 0, y: 0, z: -30, yaw: 0, pitch: 0, item: "wheat", count: 1 }]);
+  layer.draw(seen);
+  assert.equal(layer.animating, false, "item behind the camera is offscreen");
+});
+
+test("queued skins are requested after earlier lookups fail without continuous frames", async () => {
+  const requested = [];
+  const { layer, context } = drawable({ skinSource: async key => { requested.push(key); return null; } });
+  let wakes = 0;
+  layer.setRequestDraw(() => { wakes++; });
+  layer.replaceAll(Array.from({ length: 12 }, (_, i) => ({ id: i + 1, kind: "player", x: i, y: 0, z: 3, yaw: 0, pitch: 0, skin: `c${i.toString(16)}` })));
+  layer.draw(context);
+  assert.equal(requested.length, 8);
+  await new Promise(r => setTimeout(r, 0));
+  assert.ok(wakes > 0, "failure asks for a redraw");
+  layer.draw(context);
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(requested.length, 12, "the queued four are tried once the pending slots free");
 });

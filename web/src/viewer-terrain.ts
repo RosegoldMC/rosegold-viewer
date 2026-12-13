@@ -4,11 +4,12 @@ import type { EntitySink } from "./entity-glue.js";
 import type { TerrainBatch } from "./wire.js";
 
 type TerrainSink = Pick<import("./renderer.js").TerrainRenderer,
-  "replaceSection" | "removeSection" | "setPose" | "setPaths" | "setGhosts" | "setBreaking" | "clear" | "dispose">;
+  "replaceSection" | "removeSection" | "setPose" | "setPaths" | "setGhosts" | "setBreaking" | "clear" | "dispose"> &
+  Partial<Pick<import("./renderer.js").TerrainRenderer, "setManual" | "snapCamera">>;
 type EntityFactory = (renderer: TerrainSink) => EntitySink | null;
 
 function inWindow(position: SectionPosition, center: SectionPosition): boolean {
-  return position.every((value, axis) => Math.abs(value - center[axis]) <= 2);
+  return position.every((value, axis) => Math.abs(value - center[axis]) <= (axis === 1 ? 2 : 4));
 }
 
 export class ViewerTerrain {
@@ -25,11 +26,22 @@ export class ViewerTerrain {
   private readonly displayed = new Map<string, SectionPosition>();
 
   private entities: EntitySink | null = null;
+  private manual = false;
 
   constructor(private readonly createRenderer: (air: number[]) => TerrainSink, private readonly createEntities?: EntityFactory) {}
 
   get sectionCount(): number {
     return this.displayed.size;
+  }
+
+  setManual(value: boolean): void {
+    if (this.manual === value) return;
+    this.manual = value;
+    this.renderer?.setManual?.(value);
+  }
+
+  snapCamera(): void {
+    this.renderer?.snapCamera?.();
   }
 
   setBreaking(value: BreakingBlock | null): void {
@@ -77,6 +89,7 @@ export class ViewerTerrain {
       if (this.palette !== palette) {
         this.renderer?.dispose();
         this.renderer = this.createRenderer(air);
+        this.renderer.setManual?.(this.manual);
         this.entities = this.createEntities?.(this.renderer) ?? null;
         this.palette = palette;
       }
@@ -107,19 +120,20 @@ export class ViewerTerrain {
       for (const { position, cells } of batch.ghosts) this.renderer.setGhosts(position, cells);
     }
 
-    const { section } = batch;
-    if (!section) return;
+    const sections = batch.section ? [batch.section, ...(batch.sections ?? [])] : (batch.sections ?? []);
+    if (sections.length === 0) return;
     if (!this.center || !this.renderer || !this.hasAir) throw new Error("Missing terrain metadata");
-    if (!inWindow(section.position, this.center)) return;
-
-    const key = sectionKey(section.position);
-    if (section.kind === "states") {
-      this.renderer.replaceSection(section.position, section.states);
-      this.displayed.set(key, section.position);
-    } else {
-      if (section.kind === "air") this.renderer.replaceSection(section.position, null);
-      else this.renderer.removeSection(section.position);
-      this.displayed.delete(key);
+    for (const section of sections) {
+      if (!inWindow(section.position, this.center)) continue;
+      const key = sectionKey(section.position);
+      if (section.kind === "states") {
+        this.renderer.replaceSection(section.position, section.states);
+        this.displayed.set(key, section.position);
+      } else {
+        if (section.kind === "air") this.renderer.replaceSection(section.position, null);
+        else this.renderer.removeSection(section.position);
+        this.displayed.delete(key);
+      }
     }
   }
 }

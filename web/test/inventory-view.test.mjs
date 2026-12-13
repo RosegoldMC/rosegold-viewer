@@ -130,19 +130,93 @@ test("carried stack follows a mouse pointer, clamps to the viewport and falls ba
   assert.equal(cursor.classes.has("following"), false);
 });
 
-test("touch taps use the selected slot action; mouse clicks keep their mapping", () => {
+test("touch taps pick up and place; holds split stacks or place one without a duplicate mouse click", () => {
+  const { v, root, clicks, cell } = view();
+  const inv = snapshot();
+  inv.slots[12] = { item: "stone", count: 8 };
+  v.show(inv);
+  const start = slot => {
+    const target = cell(slot);
+    target.setPointerCapture = () => {};
+    const event = { target, pointerType: "touch", pointerId: 1, isPrimary: true, timeStamp: 0, clientX: 5, clientY: 5, preventDefault() {} };
+    root.handlers.pointerdown(event);
+    docHandlers.pointerdown(event);
+    return event;
+  };
+  const tap = (slot, timeStamp) => {
+    const event = start(slot);
+    root.handlers.pointerup({ ...event, timeStamp });
+    root.handlers.mousedown({ ...event, button: 0 });
+  };
+  tap(12, 50);
+  v.show({ ...inv, pending: true });
+  assert.equal(cell(12).attrs.get("aria-pressed"), "true");
+  v.show(snapshot({ cursor: inv.slots[12], revision: 2 }));
+  assert.equal(cell(12).attrs.get("aria-pressed"), "true");
+  tap(37, 500);
+  const swap = snapshot({ cursor: inv.slots[12], revision: 3 });
+  swap.slots[38] = { item: "sand", count: 4 };
+  v.show(swap);
+  tap(38, 80);
+  v.show(snapshot({ cursor: swap.slots[38], revision: 4 }));
+  assert.equal(cell(38).attrs.get("aria-pressed"), "true");
+  assert.equal(cell(12).attrs.get("aria-pressed"), "false");
+  v.show(inv);
+  tap(12, 500);
+  assert.deepEqual(clicks, [["pickup", 12, 0], ["split", 37, 1], ["pickup", 38, 0], ["split", 12, 1]]);
+  for (const cancel of ["pointercancel", "lostpointercapture", "pointermove"]) {
+    const event = start(12);
+    root.handlers[cancel]({ ...event, clientX: 40 });
+    root.handlers.pointerup(event);
+  }
+  const event = start(12);
+  v.show({ ...inv, revision: 2 });
+  root.handlers.pointerup(event);
+  assert.equal(clicks.length, 4);
+});
+
+test("desktop clicks retain pickup, right-click, and Shift-click", () => {
   const { v, root, clicks, cell } = view();
   v.show(snapshot());
-  docHandlers.pointerdown({ pointerType: "touch", clientX: 1, clientY: 1 });
-  const tap = n => root.handlers.mousedown({ target: cell(n), button: 0, shiftKey: false, preventDefault() {} });
-  tap(12);
-  v.setTouchOp("split", 0);
-  tap(12);
-  v.setTouchOp("quick", 0);
-  tap(12);
-  v.setTouchOp("swap", 3);
-  tap(12);
-  docHandlers.pointerdown({ pointerType: "mouse", clientX: 1, clientY: 1 });
-  tap(12);
-  assert.deepEqual(clicks, [["pickup", 12, 0], ["split", 12, 1], ["quick", 12, 0], ["swap", 12, 3], ["pickup", 12, 0]]);
+  docHandlers.pointerdown({ pointerType: "mouse" });
+  for (const [button, shiftKey] of [[0, false], [2, false], [0, true], [2, true]]) {
+    root.handlers.mousedown({ target: cell(12), button, shiftKey, preventDefault() {} });
+  }
+  assert.deepEqual(clicks, [["pickup", 12, 0], ["split", 12, 1], ["quick", 12, 0], ["quick", 12, 1]]);
+});
+
+test("item detail follows hover and focus, and keyboard activates the focused slot", () => {
+  const clicks = [];
+  const root = new El("div"), cursor = new El("div"), hint = new El("p"), detail = new El("output");
+  const v = new InventoryView(root, cursor, hint, { click: (...a) => clicks.push(a) }, () => null, detail);
+  const inv = snapshot();
+  inv.slots[12] = { item: "oak_log", count: 5 };
+  v.show(inv);
+  assert.equal(detail.hidden, false);
+  assert.equal(detail.textContent, "Select an item to inspect it.");
+  const cell = root.querySelectorAll("[data-slot]").find(c => c.dataset.slot === "12");
+  assert.equal(cell.attrs.get("tabindex"), "0");
+  root.handlers.focusin({ target: cell });
+  assert.equal(detail.textContent, "Oak Log ×5");
+  let prevented = false;
+  root.handlers.keydown({ target: cell, key: "Enter", shiftKey: true, preventDefault: () => { prevented = true; } });
+  assert.deepEqual(clicks, [["quick", 12, 0]]);
+  assert.equal(prevented, true);
+  v.show({ ...inv, pending: true });
+  assert.doesNotMatch(detail.textContent, /pending/i);
+  assert.equal(cell.attrs.get("aria-disabled"), "true");
+  v.show({ ...inv, ready: false });
+  root.handlers.keydown({ target: cell, key: " ", preventDefault() {} });
+  assert.equal(clicks.length, 1);
+  v.show(inv);
+  v.hotbarSwap(3);
+  assert.equal(clicks.length, 1);
+  root.handlers.focusin({ target: cell });
+  v.hotbarSwap(3);
+  assert.deepEqual(clicks.at(-1), ["swap", 12, 3]);
+  root.handlers.focusout({});
+  assert.equal(detail.hidden, false);
+  assert.equal(detail.textContent, "Select an item to inspect it.");
+  v.hide();
+  assert.equal(detail.hidden, true);
 });

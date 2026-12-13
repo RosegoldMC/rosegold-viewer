@@ -7,7 +7,7 @@ export type SectionPosition = readonly [x: number, y: number, z: number];
 export const SECTION_SIZE = 16;
 export const SECTION_VOLUME = SECTION_SIZE ** 3;
 export const VERTEX_STRIDE = 16;
-export const VERTEX_POSITION_SCALE = 32;
+export const VERTEX_POSITION_SCALE = 64;
 export const VERTEX_UV_SCALE = 32;
 export const NO_TILE_BYTE = 255;
 export const SHADE_OFFSET = 14;
@@ -43,6 +43,7 @@ const paneConnectionBits = [2, 8, 0, 0, 4, 1];
 
 const triangles = [0, 3, 6, 0, 6, 9];
 const quadOrder = [0, 1, 2, 0, 2, 3];
+const flippedQuadOrder = [0, 1, 3, 1, 2, 3];
 const cubeOrder = quadOrder;
 const doubleSidedOrder = [...quadOrder, 0, 2, 1, 0, 3, 2];
 
@@ -161,6 +162,13 @@ function boundaryChanged(previous: Uint16Array, next: Uint16Array, [dx, dy, dz]:
   return false;
 }
 
+export interface TerrainSnapshot {
+  readonly air: readonly number[];
+  readonly sections: readonly { position: SectionPosition; states: Uint16Array }[];
+  readonly marks: Uint8Array | null;
+  readonly textures: TileSource | null;
+}
+
 export class Terrain {
   private readonly sections = new Map<string, { position: SectionPosition; states: Uint16Array }>();
   private readonly dirty = new Map<string, SectionPosition>();
@@ -205,18 +213,16 @@ export class Terrain {
       this.dirty.delete(key);
     }
 
-    const markNeighbor = (step: SectionPosition, diagonal = false) => {
+    const markNeighbor = (step: SectionPosition) => {
       const key = sectionKey(offset(position, step));
       const neighbor = this.sections.get(key);
-      if (neighbor && (!diagonal || !previous || !populated || boundaryChanged(previous.states, states, step))) {
+      if (neighbor && (!previous || !populated || boundaryChanged(previous.states, states, step))) {
         this.dirty.set(key, neighbor.position);
       }
     };
     for (const face of faces) markNeighbor(face.step);
-    if (this.textures?.modelFor) {
-      for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
-        if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) > 1) markNeighbor([dx, dy, dz], true);
-      }
+    for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) > 1) markNeighbor([dx, dy, dz]);
     }
     return true;
   }
@@ -248,6 +254,29 @@ export class Terrain {
     this.sections.clear();
     this.dirty.clear();
     this.marks.clear();
+  }
+
+  snapshot(position: SectionPosition): TerrainSnapshot {
+    const sections: { position: SectionPosition; states: Uint16Array }[] = [];
+    for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      const section = this.sections.get(sectionKey(offset(position, [dx, dy, dz])));
+      if (section) sections.push(section);
+    }
+    return { air: [...this.air], sections, marks: this.marks.get(sectionKey(position)) ?? null, textures: this.textures };
+  }
+
+  snapshotCurrent(position: SectionPosition, snapshot: TerrainSnapshot): boolean {
+    const current = this.snapshot(position);
+    if (current.textures !== snapshot.textures || current.marks !== snapshot.marks
+      || current.sections.length !== snapshot.sections.length) return false;
+    return current.sections.every((section, i) => {
+      const old = snapshot.sections[i];
+      if (section === old) return true;
+      const [dx, dy, dz] = [0, 1, 2].map(axis => section.position[axis] - position[axis]);
+      if (dx === 0 && dy === 0 && dz === 0) return false;
+      if (section.position.some((value, axis) => value !== old.position[axis])) return false;
+      return !boundaryChanged(old.states, section.states, [-dx, -dy, -dz]);
+    });
   }
 
   markAllDirty(): void {
@@ -306,7 +335,7 @@ export class Terrain {
     return quads;
   }
 
-  private noteMissing(state: number, face: number): void {
+  noteMissing(state: number, face: number): void {
     const { textures } = this;
     if (!textures || !this.reportMissing || textures.invisibleFor?.(state)) return;
     const tiles = textures.tilesFor(state);
@@ -358,21 +387,46 @@ export class Terrain {
         : states[cellIndex(nx, ny, nz)];
     };
 
-    const liquidNeighbors = new Map<number, Uint16Array | undefined>();
-    const liquidStateAt = (x: number, y: number, z: number): number | undefined => {
+    const nearbySections = new Map<number, Uint16Array | undefined>();
+    const nearbyStateAt = (x: number, y: number, z: number): number | undefined => {
       const dx = x >> 4, dy = y >> 4, dz = z >> 4;
       if ((dx | dy | dz) === 0) return states[cellIndex(x, y, z)];
       const key = dx + 3 * dy + 9 * dz;
-      if (!liquidNeighbors.has(key)) {
-        liquidNeighbors.set(key, this.sections.get(sectionKey(offset(position, [dx, dy, dz])))?.states);
+      if (!nearbySections.has(key)) {
+        nearbySections.set(key, this.sections.get(sectionKey(offset(position, [dx, dy, dz])))?.states);
       }
-      return liquidNeighbors.get(key)?.[cellIndex(x & SECTION_MASK, y & SECTION_MASK, z & SECTION_MASK)];
+      return nearbySections.get(key)?.[cellIndex(x & SECTION_MASK, y & SECTION_MASK, z & SECTION_MASK)];
+    };
+
+    const ambientFor = (x: number, y: number, z: number, corners: readonly number[], face: number): number[] | undefined => {
+      const axis = face >> 1;
+      const boundary = face % 2 === 0 ? 1 : 0;
+      if (![0, 1, 2, 3].every(i => corners[i * 3 + axis] === boundary)) return undefined;
+      const a = (axis + 1) % 3, b = (axis + 2) % 3;
+      const base = [x, y, z];
+      base[axis] += faces[face].step[axis];
+      const occludes = (da: number, db: number): boolean => {
+        const sample = [...base];
+        sample[a] += da;
+        sample[b] += db;
+        return this.isOpaque(nearbyStateAt(sample[0], sample[1], sample[2]));
+      };
+      const levels: number[] = [];
+      for (const db of [-1, 1]) for (const da of [-1, 1]) {
+        const sideA = occludes(da, 0), sideB = occludes(0, db);
+        levels.push(sideA && sideB ? 0.4 : 1 - 0.2 * (Number(sideA) + Number(sideB) + Number(occludes(da, db))));
+      }
+      return [0, 1, 2, 3].map(i => {
+        const u = Math.max(0, Math.min(1, corners[i * 3 + a]));
+        const v = Math.max(0, Math.min(1, corners[i * 3 + b]));
+        return (levels[0] * (1 - u) + levels[1] * u) * (1 - v) + (levels[2] * (1 - u) + levels[3] * u) * v;
+      });
     };
 
     const emit = (
       x: number, y: number, z: number, corners: readonly number[], uv: readonly number[] | undefined,
       order: readonly number[], color: readonly [number, number, number], tile: number, material: number, face: number,
-      shadeFace: number | null,
+      shadeFace: number | null, ambient = true,
     ) => {
       if (length + order.length * VERTEX_STRIDE > bytes.length) {
         const larger = new Uint8Array(bytes.length * 2);
@@ -383,7 +437,9 @@ export class Terrain {
       if (tile < 0) this.noteMissing(current, face);
       const tileX = tile < 0 ? NO_TILE_BYTE : tile % columns;
       const tileY = tile < 0 ? NO_TILE_BYTE : Math.floor(tile / columns);
-      const darkness = shadeFace === null ? 0 : shadeDarkness(FACE_SHADE[shadeFace]);
+      const directional = shadeFace === null ? 1 : FACE_SHADE[shadeFace];
+      const ao = ambient && shadeFace !== null ? ambientFor(x, y, z, corners, shadeFace) : undefined;
+      if (ao && order === quadOrder && ao[0] + ao[2] > ao[1] + ao[3]) order = flippedQuadOrder;
       for (const index of order) {
         const cx = corners[index * 3], cy = corners[index * 3 + 1], cz = corners[index * 3 + 2];
         view.setInt16(length, Math.round((x + cx) * VERTEX_POSITION_SCALE), true);
@@ -398,7 +454,7 @@ export class Terrain {
         bytes[length + 11] = tileX;
         bytes[length + 12] = tileY;
         bytes[length + 13] = material;
-        bytes[length + 14] = darkness;
+        bytes[length + SHADE_OFFSET] = shadeDarkness(directional * (ao?.[index] ?? 1));
         bytes[length + MARK_OFFSET] = mark;
         length += VERTEX_STRIDE;
       }
@@ -423,7 +479,7 @@ export class Terrain {
             const visible = faces.map((_, f) => !this.hides(model, adjacentAt(x, y, z, f), f, state, variant));
             if (!coveredTop && !visible.some(Boolean)) continue;
             const { heights, flowUv } = liquidSurface(variant, (dx, dy, dz) => {
-              const nearby = liquidStateAt(x + dx, y + dy, z + dz);
+              const nearby = nearbyStateAt(x + dx, y + dy, z + dz);
               if (nearby === undefined || this.air.has(nearby)) return EMPTY;
               return this.textures?.modelFor?.(nearby) === model ? (this.textures.variantFor?.(nearby) ?? 0) + 1 : BLOCKED;
             });
@@ -439,7 +495,7 @@ export class Terrain {
                 return heights[cx === 0 ? cz : 3 - cz];
               });
               const tile = tiles?.[rotated ? 0 : f] ?? -1;
-              emit(x, y, z, corners, rotated ? flowUv : undefined, quadOrder, color, tile, liquidMaterial(model, flowing, rotated), f, f);
+              emit(x, y, z, corners, rotated ? flowUv : undefined, quadOrder, color, tile, liquidMaterial(model, flowing, rotated), f, f, false);
             }
             continue;
           }

@@ -46,17 +46,23 @@ export class ViewerChat {
     }
     const chat = batch.chat;
     if (!chat) return;
+    let changed = false;
     if (chat.epoch !== this.chatEpoch) {
       this.chatEpoch = chat.epoch;
       this.lastId = 0;
+      changed = this.lines.length > 0;
       this.lines = [];
     }
     for (const [id, text] of chat.entries) {
       if (id <= this.lastId) continue;
       this.lastId = id;
       const line = cleanLine(text);
-      if (line) this.lines.push(line);
+      if (line) {
+        this.lines.push(line);
+        changed = true;
+      }
     }
+    if (!changed) return;
     this.lines = this.lines.slice(-MAX_CHAT_LINES);
     this.sink.show(this.lines);
   }

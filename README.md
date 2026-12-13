@@ -18,7 +18,9 @@ Captioned in English: the script walks up to the placement surface and places a 
 
 ![Desktop browser view of a flat world at night looking down a sand path toward a target block between two cyan blocks, with an Intervene button at the top and health, hunger and a hotbar at the bottom.](docs/media/desktop-observer.png)
 
-![Touch inventory panel with action buttons, a crafting grid, and a hotbar holding a pickaxe, torches, 11 cyan wool and bread.](docs/media/mobile-inventory.png)
+The demo shows the previous interface. Open **View** while watching to hide the HUD, recent chat, or tips. The browser remembers your choices. The HUD comes back when you take control.
+
+In the inventory, tap a stack and then tap where you want it. Hold a stack to pick up half, or hold a slot while carrying a stack to put down 1 item. On desktop, click to pick up or place, right-click to split or place 1, and Shift-click to quick move. Hover over a slot and press 1 through 9 to swap it with a hotbar slot.
 
 ## Not affiliated with Minecraft
 
@@ -34,7 +36,7 @@ Add the shard to your bot's `shard.yml`:
 dependencies:
   rosegold-viewer:
     github: RosegoldMC/rosegold-viewer
-    version: ~> 0.8.0
+    version: ~> 0.9.0
 ```
 
 After `shards install`, require Rosegold first (`rosegold/26.1`, `rosegold/26.2`, `rosegold/26.3`, `rosegold/26.4`, or `rosegold`). If you already have a `bot`, call `viewer = RosegoldViewer.mount(bot)` and then `viewer.enable` when you want to attach. For a reconnecting script, keep one host outside `Bot.run` and bind each new session to it:
@@ -65,7 +67,7 @@ For a URL that stays the same across restarts, pass a fixed `port:` to `Host.new
 
 To watch from another device on your network, pass `bind_address: "0.0.0.0"` (or one interface's IPv4 address) with a fixed `port:`. Open `http://<bot-machine-ip>:<port>`; the host also answers to `localhost` and `.local` names, but not other DNS names. This is plain HTTP, so the pairing secret and the game view cross the network unencrypted, and anyone with the secret can control the bot when the script allows it. Use it only on a network you trust, or use HTTPS.
 
-Check **Remember me** when pairing to save the secret in this browser and pair automatically the next time you open the same URL. To forget the secret, close the viewer tab and clear the viewer URL's site data in your browser settings. Opening or reloading a remembered tab takes over the viewer from any other tab and ends manual control there. Only use it on a browser you trust, and don't serve other local web apps on the viewer's port.
+Check **Remember this pairing** when pairing to save the secret in this browser and pair automatically the next time you open the same URL. To forget the secret, close the viewer tab and clear the viewer URL's site data in your browser settings. Opening or reloading a remembered tab takes over the viewer from any other tab and ends manual control there. Only use it on a browser you trust, and don't serve other local web apps on the viewer's port.
 
 ### Using rosegold-civmc
 
@@ -81,7 +83,7 @@ Pick the art with `textures:`. `:vanilla` (the default) is Minecraft's own textu
 viewer = RosegoldViewer::Host.new(textures: :ocd)
 ```
 
-Texture loading failures appear below the game view. If the renderer can't use the terrain atlas, blocks draw in flat colors. Missing entity or GUI textures only affect their own art.
+Texture loading failures appear at the top of the game view. If the renderer can't use the terrain atlas, blocks draw in flat colors. Missing entity or GUI textures only affect their own art.
 
 ### Offline: a local pack
 

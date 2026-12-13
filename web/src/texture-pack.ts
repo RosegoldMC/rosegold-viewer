@@ -65,7 +65,7 @@ async function loadPackFiles(deps: TexturePackDeps, protocol: Protocol, source: 
   const gui = new Map<string, string>();
   const guiFailures: string[] = [];
   const [atlas, entities] = await Promise.all([
-    loadAtlas({ file, createImageBitmap: deps.createImageBitmap }).catch(failed("terrain")),
+    loadAtlas({ file, createImageBitmap: deps.createImageBitmap, packVersion: source.version }).catch(failed("terrain")),
     loadEntityPack({ file, createImageBitmap: deps.createImageBitmap }).catch(failed("entities")),
     Promise.all(GUI_SPRITES.map(async name => {
       try {

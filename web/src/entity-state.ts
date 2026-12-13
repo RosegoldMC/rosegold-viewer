@@ -104,6 +104,14 @@ export class EntityStore {
     return this.entities.size;
   }
 
+  animating(itemVisible: (x: number, y: number, z: number) => boolean = () => true): boolean {
+    for (const { state, from, to, start, lastSample, amount } of this.entities.values()) {
+      if (state.kind === "item" ? itemVisible(to.x, to.y, to.z) : false) return true;
+      if (amount >= 0.01 || (from !== to && lastSample < start + INTERPOLATION_MS)) return true;
+    }
+    return false;
+  }
+
   clear(): void {
     this.entities.clear();
   }
@@ -154,6 +162,12 @@ export class EntityStore {
       const target = poseOf(state);
       if (!existing) {
         this.entities.set(state.id, { state, from: target, to: target, start: now, born: now, last: null, lastSample: now, swing: 0, amount: 0 });
+        continue;
+      }
+      const previous = existing.to;
+      if (state.kind === existing.state.kind && target.x === previous.x && target.y === previous.y && target.z === previous.z &&
+          target.yaw === previous.yaw && target.pitch === previous.pitch && target.headYaw === previous.headYaw) {
+        existing.state = state;
         continue;
       }
       const shown = this.pose(existing, now);

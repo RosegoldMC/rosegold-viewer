@@ -11,13 +11,14 @@ export type PackKind = "vanilla" | "ocd" | "local";
 
 export interface PackSource {
   readonly kind: PackKind;
+  readonly version?: string;
   readonly key: string | null;
   file(name: string, signal?: AbortSignal): Promise<Response>;
 }
 
 const MAX_DESCRIPTION_BYTES = 16 * 1024;
 const LOCAL_BASE = "/local-pack/";
-const CDN_BASE = /^https:\/\/cdn\.jsdelivr\.net\/gh\/RosegoldMC\/rosegold-viewer-packs@[A-Za-z0-9._-]{1,40}\/([0-9]{1,5})\/(vanilla|ocd)\/$/;
+const CDN_BASE = /^https:\/\/cdn\.jsdelivr\.net\/gh\/RosegoldMC\/rosegold-viewer-packs@([A-Za-z0-9._-]{1,40})\/([0-9]{1,5})\/(vanilla|ocd)\/$/;
 const FILE = /^(?:(?:atlas|entities)\.(?:json|png)|gui\/[a-z0-9_]{1,32}\.png)$/;
 const SRI = /^sha256-[A-Za-z0-9+/]{43}=$/;
 
@@ -66,7 +67,7 @@ export function parsePackSource(fetch: Fetch, value: unknown, protocol: Protocol
   if (Object.keys(root).length === 1 && root.local === LOCAL_BASE) return localSource(fetch);
   const { source, base, files } = root;
   const match = typeof base === "string" ? CDN_BASE.exec(base) : null;
-  if (!match || root.protocol !== protocol || Number(match[1]) !== protocol || source !== match[2]) throw new Error("Invalid pack description");
+  if (!match || root.protocol !== protocol || Number(match[2]) !== protocol || source !== match[3]) throw new Error("Invalid pack description");
   if (!files || typeof files !== "object" || Array.isArray(files)) throw new Error("Invalid pack description");
   const hashes = new Map<string, string>();
   for (const [name, integrity] of Object.entries(files)) {
@@ -76,6 +77,7 @@ export function parsePackSource(fetch: Fetch, value: unknown, protocol: Protocol
   const url = base as string;
   return {
     kind: source as PackKind,
+    version: match[1],
     key: JSON.stringify([source, url, [...hashes].sort()]),
     file(name, signal) {
       const integrity = hashes.get(name);

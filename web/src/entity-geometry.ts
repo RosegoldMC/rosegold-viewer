@@ -205,6 +205,66 @@ const FACES: readonly FaceDef[] = [
   { corners: quad(0b001, 0b101, 0b111, 0b011), uv: (u, v, w, h, d) => [u + 2 * d + w, v + d, u + 2 * d + 2 * w, v + d + h] },
 ];
 
+export interface ModelGeometry {
+  part: PartDef;
+  texture: TextureName;
+  outer: boolean;
+  vertices: Float32Array;
+}
+
+const geometryCache = new Map<string, readonly ModelGeometry[]>();
+
+export function modelGeometry(kind: ModelKind, slim = false): readonly ModelGeometry[] {
+  const key = `${kind}:${slim}`;
+  const cached = geometryCache.get(key);
+  if (cached) return cached;
+  const result: ModelGeometry[] = [];
+  for (const part of modelParts(kind, slim)) {
+    const groups = new Map<string, { texture: TextureName; outer: boolean; data: number[] }>();
+    for (const box of part.boxes) {
+      const texture = box.tex ?? "main", outer = box.outer ?? false;
+      const key = `${texture}:${outer}`;
+      let group = groups.get(key);
+      if (!group) groups.set(key, group = { texture, outer, data: [] });
+      const inflate = box.inflate ?? 0;
+      const min = [box.x - inflate, box.y - inflate, box.z - inflate];
+      const max = [box.x + box.w + inflate, box.y + box.h + inflate, box.z + box.d + inflate];
+      for (const face of FACES) {
+        const points = face.corners.map(c => c.map((bit, axis) => bit ? max[axis] : min[axis]));
+        const a = points[1].map((v, i) => v - points[0][i]);
+        const b = points[2].map((v, i) => v - points[1][i]);
+        const normal = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        const length = Math.hypot(...normal) || 1;
+        const direction = normal.reduce((sum, n, i) => sum + n * (points[0][i] - (min[i] + max[i]) / 2), 0) < 0 ? -1 : 1;
+        const [left, top, right, bottom] = face.uv(box.u, box.v, box.w, box.h, box.d);
+        const uv = [[right, top], [left, top], [left, bottom], [right, bottom]];
+        for (const i of [0, 1, 2, 0, 2, 3]) group.data.push(...points[i], ...uv[i], ...normal.map(n => n / length * direction));
+      }
+    }
+    for (const group of groups.values()) result.push({ part, texture: group.texture, outer: group.outer, vertices: new Float32Array(group.data) });
+  }
+  geometryCache.set(key, result);
+  return result;
+}
+
+export function modelTransform(part: PartDef, extra: readonly [number, number, number] | undefined, place: Placement): Float32Array {
+  const base = part.rot ?? [0, 0, 0];
+  const rot = base.map((v, i) => v + (extra?.[i] ?? 0)) as [number, number, number];
+  const yaw = (180 - place.yaw) * RAD, sin = Math.sin(yaw), cos = Math.cos(yaw);
+  const scale = place.scale ?? 1;
+  const convert = ([x, y, z]: readonly number[]): number[] => [(-x * cos + z * sin) / 16 * scale, -y / 16 * scale, (x * sin + z * cos) / 16 * scale];
+  const matrix = new Float32Array(16);
+  for (let axis = 0; axis < 3; axis++) {
+    const basis: [number, number, number] = [0, 0, 0];
+    basis[axis] = 1;
+    rotateZYX(basis, rot);
+    matrix.set(convert(basis), axis * 4);
+  }
+  const pivot = convert(part.pivot);
+  matrix.set([place.x + pivot[0], place.y + pivot[1] + 1.501 * scale, place.z + pivot[2], 1], 12);
+  return matrix;
+}
+
 export interface Rect { x: number; y: number; w: number; h: number }
 
 export interface Sink {

@@ -135,7 +135,7 @@ test("prunes sections on recenter and clears the visible window on epoch change"
     };
   });
   const metadata = { center: origin, air: [0, 40001], eye: [0, 1, 0], look: [0, 0, -1], yaw: 180 };
-  const update = { position: [-2, 1, 0], kind: "states", states };
+  const update = { position: [-4, 1, 0], kind: "states", states };
   terrain.apply({ ...header, ...metadata, section: update });
   assert.deepEqual(pose, { eye: metadata.eye, look: metadata.look, yaw: metadata.yaw });
   assert.equal(drawn.size, 1);
@@ -153,7 +153,7 @@ test("prunes sections on recenter and clears the visible window on epoch change"
   assert.equal(drawn.size, 0);
   terrain.apply({ ...header, ...metadata, air: [40001, 0], epoch: 8, section: update });
   assert.equal(creations, 1);
-  assert.equal(drawn.get("-2,1,0"), states);
+  assert.equal(drawn.get("-4,1,0"), states);
 });
 
 test("keeps paths across pose and section frames but clears them on world or status changes", () => {

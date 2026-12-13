@@ -18,7 +18,7 @@ function harness(t) {
       if (name === "getShaderParameter" || name === "getProgramParameter") return () => true;
       if (name === "getUniformLocation") return (_p, n) => n;
       if (/^create/.test(name)) return () => ({});
-      if (name === "drawArrays") return (...a) => draws.push(a);
+      if (name === "drawArrays" || name === "drawArraysInstanced") return (...a) => draws.push(a);
       return () => {};
     },
   });
@@ -58,7 +58,7 @@ test("a static scene wakes for the first entity, redraws empty on removal, then 
   assert.equal(h.frames.size, 1, "entity-only batch schedules a frame with an unchanged camera");
   h.pump();
   assert.ok(h.draws.length > 0, "the cow was drawn");
-  assert.equal(h.frames.size, 1, "animation loop continues while entities exist");
+  assert.equal(h.frames.size, 0, "stationary mobs do not keep the animation loop awake");
 
   sink.replaceAll([]);
   h.draws.length = 0;

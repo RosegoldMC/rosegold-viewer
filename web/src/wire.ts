@@ -116,6 +116,7 @@ export type TerrainBatch = Cursor & (
   look?: Vec3;
   air?: number[];
   section?: SectionUpdate;
+  sections?: SectionUpdate[];
   hud?: Hud;
   debug?: DebugInfo;
   control?: ControlInfo | null;
@@ -452,6 +453,39 @@ export function decodeBatch(bytes: Uint8Array): TerrainBatch {
       if (section.kind !== "air" && section.kind !== "unloaded") return invalid();
       batch.section = { position: where, kind: section.kind };
     }
+  }
+  if (header.sections !== undefined) {
+    if (status !== "ready" || !Array.isArray(header.sections) || header.sections.length === 0 || header.sections.length > (batch.section ? 15 : 16)) return invalid();
+    const seen = new Set(batch.section ? [batch.section.position.join(",")] : []);
+    batch.sections = header.sections.map((entry): SectionUpdate => {
+      const section = object(entry);
+      const where = position(section.position);
+      const key = where.join(",");
+      if (seen.has(key)) return invalid();
+      seen.add(key);
+      if (section.kind === "air" || section.kind === "unloaded") return { position: where, kind: section.kind };
+      const states = new Uint16Array(SECTION_VOLUME);
+      if (section.kind === "states") {
+        if (bytes.length - offset < SECTION_VOLUME * 2) return invalid();
+        for (let i = 0; i < states.length; i++) states[i] = view.getUint16(offset + i * 2, true);
+        offset += SECTION_VOLUME * 2;
+      } else if (section.kind === "runs") {
+        const runs = integer(section.runs, 1, SECTION_VOLUME);
+        if (bytes.length - offset < runs * 4) return invalid();
+        let filled = 0;
+        for (let i = 0; i < runs; i++, offset += 4) {
+          const count = view.getUint16(offset, true);
+          const state = view.getUint16(offset + 2, true);
+          if (count === 0 || filled + count > SECTION_VOLUME) return invalid();
+          states.fill(state, filled, filled + count);
+          filled += count;
+        }
+        if (filled !== SECTION_VOLUME) return invalid();
+      } else {
+        return invalid();
+      }
+      return { position: where, kind: "states", states };
+    });
   }
   if (header.ghosts !== undefined) {
     if (status !== "ready") return invalid();

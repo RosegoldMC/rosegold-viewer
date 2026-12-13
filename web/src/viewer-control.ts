@@ -8,6 +8,7 @@ import type { Checkpoint, ControlInfo, InventorySnapshot, TerrainBatch } from ".
 export interface ControlView {
   mode: Mode;
   label: string;
+  playConfirmed: boolean;
   canReturn: boolean;
   canPlay: boolean;
   canResume: boolean;
@@ -112,6 +113,7 @@ export class ViewerControl {
     this.sink.state({
       mode: this.machine.mode,
       label: this.machine.label,
+      playConfirmed: this.playAcked,
       canReturn: !!info && canHandBack(info.canReturn, this.inventory, this.clickPending()),
       canPlay: info?.canPlay !== false,
       canResume: !!info?.canResume && info.checkpoint === "parked",

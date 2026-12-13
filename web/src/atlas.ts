@@ -44,6 +44,7 @@ export interface Atlas {
   readonly itemBlocks?: ReadonlyMap<string, FaceTiles>;
   readonly animations?: LiquidAnimations;
   readonly meshes?: readonly BlockMesh[];
+  readonly lookupData?: LookupData;
   tilesFor(state: number): readonly number[] | undefined;
   modelFor?(state: number): BlockModel | undefined;
   variantFor?(state: number): number;
@@ -57,6 +58,8 @@ export interface Registry {
   readonly max: number;
   readonly blocks: readonly (readonly [min: number, name: string])[];
 }
+
+export type LookupData = Pick<Manifest, "registry" | "invisible" | "ranges">;
 
 export interface Manifest {
   readonly protocol: Protocol;
@@ -320,6 +323,11 @@ export function lookupVariants(manifest: Manifest): (state: number) => number {
   return state => Number.isInteger(state) ? variants[state] ?? 0 : 0;
 }
 
+export function lookupsFromData(data: LookupData): Pick<Atlas, "tilesFor" | "modelFor" | "variantFor" | "opaqueFor" | "nameFor" | "invisibleFor" | "registered"> {
+  const manifest = data as Manifest;
+  return { tilesFor: lookupTiles(manifest), modelFor: lookupModels(manifest), variantFor: lookupVariants(manifest), opaqueFor: lookupOpaque(manifest), ...registryLookups(manifest) };
+}
+
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 function checkPngHeader(bytes: Uint8Array, width: number, height: number): void {
@@ -333,6 +341,7 @@ function checkPngHeader(bytes: Uint8Array, width: number, height: number): void 
 }
 
 export interface AtlasLoaderDeps {
+  packVersion?: string;
   file: (name: string) => Promise<Response>;
   createImageBitmap: (blob: Blob, options?: ImageBitmapOptions) => Promise<ImageBitmap>;
 }
@@ -343,6 +352,14 @@ export async function loadAtlas(deps: AtlasLoaderDeps): Promise<Atlas> {
     deps.file("atlas.png").then(r => readBounded(r, MAX_PNG_BYTES, "Atlas file")),
   ]);
   const manifest = parseManifest(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(jsonBytes)));
+  // v5 baked green foliage into the ground sprite; the item has the same mask in dry colors.
+  const litter = manifest.itemIcons?.get("leaf_litter");
+  if (deps.packVersion === "v5" && litter !== undefined) {
+    const name = lookupNames(manifest.registry);
+    for (const range of manifest.ranges) {
+      if (name?.(range.min) === "minecraft:leaf_litter") range.faces = range.faces.map(() => litter);
+    }
+  }
   checkPngHeader(pngBytes, manifest.columns * TILE_SIZE, manifest.rows * TILE_SIZE);
   const image = await deps.createImageBitmap(new Blob([pngBytes as BlobPart], { type: "image/png" }), {
     premultiplyAlpha: "none",
@@ -353,8 +370,8 @@ export async function loadAtlas(deps: AtlasLoaderDeps): Promise<Atlas> {
     throw new Error("Atlas image does not match its manifest");
   }
   return { protocol: manifest.protocol, image, columns: manifest.columns, rows: manifest.rows, breakStages: manifest.breakStages, itemIcons: manifest.itemIcons, itemBlocks: manifest.itemBlocks,
-    animations: manifest.animations, meshes: manifest.meshes, tilesFor: lookupTiles(manifest), modelFor: lookupModels(manifest), variantFor: lookupVariants(manifest), opaqueFor: lookupOpaque(manifest),
-    ...registryLookups(manifest) };
+    animations: manifest.animations, meshes: manifest.meshes,
+    lookupData: { registry: manifest.registry, invisible: manifest.invisible, ranges: manifest.ranges }, ...lookupsFromData(manifest) };
 }
 
 function registryLookups(manifest: Manifest): Pick<Atlas, "nameFor" | "invisibleFor" | "registered"> {

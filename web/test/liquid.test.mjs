@@ -74,12 +74,14 @@ for (const [kind, source, still, flow] of [["water", water, 0, 1], ["lava", lava
     assert.deepEqual(faces.map(q => q.tile), [flow, flow, still, still, flow, flow]);
     for (const side of faces.filter(q => q.normal[1] === 0)) {
       assert.deepEqual([...new Set(side.corners.map(v => v[3]))].sort((a, b) => a - b), [0, VERTEX_UV_SCALE]);
-      for (const [, y, , , v] of side.corners) assert.equal(v, Math.round((9 - y) * VERTEX_UV_SCALE));
+      const rounding = 0.5 / VERTEX_POSITION_SCALE + 0.5 / VERTEX_UV_SCALE;
+      for (const [, y, , , v] of side.corners) assert.ok(Math.abs(v / VERTEX_UV_SCALE - (9 - y)) <= rounding);
     }
     world.replaceSection(origin, section([4, 8, 8, source + 15]));
     const [falling] = tops(world, origin, waterOnly);
     assert.equal(falling.tile, still, "horizontal flow is zero even though the cell falls");
-    assert.ok(falling.corners.every(([, y]) => y >= 8.75), "falling levels keep near-full height");
+    const sourceTop = faces.find(q => q.normal[1] > 0);
+    assert.deepEqual(falling.corners, sourceTop.corners, "an isolated falling level has the same surface as an isolated source");
   });
 
   test(`${kind} keeps a sub-full top below solid cover across a vertical section boundary`, () => {

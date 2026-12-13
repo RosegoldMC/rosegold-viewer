@@ -28,7 +28,7 @@ The clip shows a script walking to a placement surface, placing a cyan wool bloc
   </figure>
   <figure>
     <img src="media/mobile-inventory.png" width="854" height="480" loading="lazy" alt="Touch inventory panel with buttons for pick up or place, split half, quick move and swap with hotbar, a crafting grid, and a hotbar with a pickaxe, 16 torches, 11 cyan wool and 4 bread. A banner reads Script paused at its checkpoint.">
-    <figcaption>Touch inventory while the script is paused.</figcaption>
+    <figcaption>The video and screenshots show the previous interface. In 0.9.0, tap or hold a slot instead of picking an action first.</figcaption>
   </figure>
 </div>
 

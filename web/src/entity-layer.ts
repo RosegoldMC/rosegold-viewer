@@ -1,7 +1,8 @@
+import { boundsInFrustum } from "./section-batch.js";
 import type { Atlas, FaceTiles } from "./atlas.js";
 import { TILE_SIZE } from "./atlas.js";
 import type { Vec3 } from "./camera.js";
-import { emitModel, shade, type ModelKind, type Rect, type Sink, type TextureName } from "./entity-geometry.js";
+import { emitModel, modelGeometry, modelTransform, poseRotations, shade, type ModelGeometry, type ModelKind, type Rect, type Sink, type TextureName } from "./entity-geometry.js";
 import { defaultSkinName, normalizeSkin, SKIN_SIZE, type SkinPixels } from "./entity-skin.js";
 import { EntityStore, type DrawnEntity } from "./entity-state.js";
 import { readBounded } from "./pack-source.js";
@@ -14,6 +15,8 @@ const MAX_PENDING_SKINS = 8;
 const PLAYER_SCALE = 0.9375;
 const FLOATS = 8;
 const STRIDE = FLOATS * Float32Array.BYTES_PER_ELEMENT;
+const INSTANCE_FLOATS = 21;
+const INSTANCE_STRIDE = INSTANCE_FLOATS * Float32Array.BYTES_PER_ELEMENT;
 
 export const DYE_COLORS = [
   0xF9FFFE, 0xF9801D, 0xC74EBD, 0x3AB3DA, 0xFED83D, 0x80C71F, 0xF38BAA, 0x474F52,
@@ -96,8 +99,28 @@ void main() {
   v_color = a_color;
 }`;
 
+const instanceVertexSource = `#version 300 es
+layout(location = 0) in vec3 a_position;
+layout(location = 1) in vec2 a_uv;
+layout(location = 2) in vec3 a_normal;
+layout(location = 3) in mat4 a_transform;
+layout(location = 7) in vec3 a_tint;
+layout(location = 8) in vec2 a_offset;
+uniform mat4 u_camera;
+uniform vec2 u_texSize;
+out vec2 v_uv;
+out vec3 v_color;
+void main() {
+  vec3 relative = (a_transform * vec4(a_position, 1.0)).xyz;
+  gl_Position = u_camera * vec4(relative, 1.0);
+  vec3 n = normalize(mat3(a_transform) * a_normal);
+  float light = clamp(0.62 + 0.38 * dot(n, vec3(0.25, 0.85, 0.45)), 0.55, 1.0);
+  v_color = a_tint * light;
+  v_uv = (a_uv + a_offset) / u_texSize;
+}`;
+
 const fragmentSource = `#version 300 es
-precision mediump float;
+precision highp float;
 in vec2 v_uv;
 in vec3 v_color;
 uniform sampler2D u_tex;
@@ -108,7 +131,8 @@ void main() {
     color = vec4(v_color, 1.0);
     return;
   }
-  vec4 s = texture(u_tex, v_uv);
+  ivec2 size = textureSize(u_tex, 0);
+  vec4 s = texelFetch(u_tex, clamp(ivec2(v_uv * vec2(size)), ivec2(0), size - 1), 0);
   if (s.a < u_cut) discard;
   color = vec4(s.rgb * v_color, s.a < 0.999 ? s.a : 1.0);
 }`;
@@ -133,6 +157,7 @@ interface Group {
   size: readonly [number, number];
   solid: Builder;
   outer: Builder;
+  instances: Map<ModelGeometry, number[]>;
 }
 
 interface Pipeline {
@@ -177,11 +202,14 @@ export class EntityLayer {
   private requestDraw: () => void;
   private gl: WebGL2RenderingContext | null = null;
   private pipeline: Pipeline | null = null;
+  private instancePipeline: Pipeline | null = null;
+  private readonly geometryBuffers = new Map<ModelGeometry, WebGLBuffer>();
   private pack: EntityPack | null = null;
   private packTexture: WebGLTexture | null = null;
   private readonly skins = new Map<string, Skin>();
   private readonly pending = new Set<string>();
   private readonly failed = new Set<string>();
+  private lastView: { camera: Float32Array; eye: Vec3 } | null = null;
   private generation = 0;
   private stats: DrawStats = { entities: 0, vertices: 0, skipped: 0 };
 
@@ -198,7 +226,12 @@ export class EntityLayer {
   }
 
   get animating(): boolean {
-    return this.store.size > 0;
+    const view = this.lastView;
+    if (!view) return this.store.animating();
+    const { camera, eye } = view;
+    return this.store.animating((x, y, z) => boundsInFrustum(camera, eye, [
+      [x - 0.5, y - 0.2, z - 0.5], [x + 0.5, y + 0.9, z + 0.5],
+    ]));
   }
 
   get lastDraw(): DrawStats {
@@ -214,7 +247,7 @@ export class EntityLayer {
   }
 
   hasGpuResources(): boolean {
-    return this.pipeline !== null || this.packTexture !== null || [...this.skins.values()].some(skin => skin.texture !== null);
+    return this.pipeline !== null || this.instancePipeline !== null || this.geometryBuffers.size > 0 || this.packTexture !== null || [...this.skins.values()].some(skin => skin.texture !== null);
   }
 
   replaceAll(list: readonly unknown[]): void {
@@ -278,11 +311,14 @@ export class EntityLayer {
     this.gl = gl;
     const pipeline = this.makePipeline(gl);
     this.pipeline = pipeline;
+    this.instancePipeline = this.makePipeline(gl, instanceVertexSource);
   }
 
   // The context is gone: its objects died with it, so only forget them.
   lose(): void {
     this.pipeline = null;
+    this.instancePipeline = null;
+    this.geometryBuffers.clear();
     this.packTexture = null;
     for (const skin of this.skins.values()) skin.texture = null;
     this.gl = null;
@@ -291,11 +327,13 @@ export class EntityLayer {
   release(): void {
     const { gl, pipeline } = this;
     if (gl && !gl.isContextLost()) {
-      if (pipeline) {
-        gl.deleteBuffer(pipeline.buffer);
-        gl.deleteVertexArray(pipeline.vao);
-        gl.deleteProgram(pipeline.program);
+      for (const p of [pipeline, this.instancePipeline]) {
+        if (!p) continue;
+        gl.deleteBuffer(p.buffer);
+        gl.deleteVertexArray(p.vao);
+        gl.deleteProgram(p.program);
       }
+      for (const buffer of this.geometryBuffers.values()) gl.deleteBuffer(buffer);
       this.deleteTexture(this.packTexture);
       for (const skin of this.skins.values()) this.deleteTexture(skin.texture);
     }
@@ -312,7 +350,7 @@ export class EntityLayer {
     if (texture && this.gl && !this.gl.isContextLost()) this.gl.deleteTexture(texture);
   }
 
-  private makePipeline(gl: WebGL2RenderingContext): Pipeline | null {
+  private makePipeline(gl: WebGL2RenderingContext, source = vertexSource): Pipeline | null {
     const compile = (type: number, source: string): WebGLShader | null => {
       const shader = gl.createShader(type);
       if (!shader) return null;
@@ -322,7 +360,7 @@ export class EntityLayer {
       gl.deleteShader(shader);
       return null;
     };
-    const vertex = compile(gl.VERTEX_SHADER, vertexSource);
+    const vertex = compile(gl.VERTEX_SHADER, source);
     const fragment = vertex && compile(gl.FRAGMENT_SHADER, fragmentSource);
     const program = vertex && fragment ? gl.createProgram() : null;
     if (program && vertex && fragment) {
@@ -395,17 +433,22 @@ export class EntityLayer {
       if (generation !== this.generation) return;
       this.pending.delete(key);
       if (result) this.setSkin(key, result);
-      else this.markFailed(key);
+      else {
+        this.markFailed(key);
+        this.requestDraw();
+      }
     }, () => {
       if (generation !== this.generation) return;
       this.pending.delete(key);
       this.markFailed(key);
+      this.requestDraw();
     });
   }
 
   draw(context: DrawContext): void {
     const { gl, pipeline } = this;
     if (!gl || !pipeline || gl !== context.gl || gl.isContextLost()) return;
+    this.lastView = { camera: context.camera, eye: context.eye };
     const entities = this.store.sample();
     if (entities.length === 0) {
       this.stats = { entities: 0, vertices: 0, skipped: 0 };
@@ -415,7 +458,7 @@ export class EntityLayer {
     const groups = new Map<string, Group>();
     const group = (key: string, size: readonly [number, number]): Group => {
       let found = groups.get(key);
-      if (!found) groups.set(key, found = { key, size, solid: new Builder(), outer: new Builder() });
+      if (!found) groups.set(key, found = { key, size, solid: new Builder(), outer: new Builder(), instances: new Map() });
       return found;
     };
     let skipped = 0;
@@ -433,8 +476,10 @@ export class EntityLayer {
         vertices += builder.length / FLOATS;
       }
     }
-    this.stats = { entities: entities.length, vertices, skipped };
-    if (vertices === 0) return;
+    let modelVertices = 0;
+    for (const g of groups.values()) for (const [geometry, instances] of g.instances) modelVertices += geometry.vertices.length / FLOATS * instances.length / INSTANCE_FLOATS;
+    this.stats = { entities: entities.length, vertices: vertices + modelVertices, skipped };
+    if (vertices + modelVertices === 0) return;
 
     const all = new Float32Array(vertices * FLOATS);
     let offset = 0;
@@ -478,6 +523,7 @@ export class EntityLayer {
       gl.uniform1f(pipeline.cut, outer ? 0.02 : 0.5);
       gl.drawArrays(gl.TRIANGLES, first, count);
     }
+    this.drawInstances(context, groups);
     gl.depthMask(true);
     gl.disable(gl.BLEND);
     gl.enable(gl.CULL_FACE);
@@ -487,6 +533,61 @@ export class EntityLayer {
     gl.disableVertexAttribArray(2);
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
+  }
+
+  private drawInstances(context: DrawContext, groups: ReadonlyMap<string, Group>): void {
+    const { gl } = context, pipeline = this.instancePipeline;
+    if (!pipeline) return;
+    gl.useProgram(pipeline.program);
+    gl.bindVertexArray(pipeline.vao);
+    gl.uniformMatrix4fv(pipeline.camera, false, context.camera);
+    gl.uniform1i(pipeline.tex, 0);
+    for (const outer of [false, true]) {
+      if (outer) {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(false);
+      } else {
+        gl.disable(gl.BLEND);
+        gl.depthMask(true);
+      }
+      gl.uniform1f(pipeline.cut, outer ? 0.02 : 0.5);
+      for (const g of groups.values()) {
+        if (g.instances.size === 0) continue;
+        const texture = g.key === "pack" ? this.packGpu(gl) : this.skinGpu(gl, g.key.slice(5));
+        if (!texture) continue;
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.uniform2f(pipeline.texSize, ...g.size);
+        for (const [geometry, instances] of g.instances) {
+          if (geometry.outer !== outer) continue;
+          let buffer = this.geometryBuffers.get(geometry);
+          if (!buffer) {
+            buffer = gl.createBuffer() ?? undefined;
+            if (!buffer) continue;
+            this.geometryBuffers.set(geometry, buffer);
+            gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+            gl.bufferData(gl.ARRAY_BUFFER, geometry.vertices, gl.STATIC_DRAW);
+          } else gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+          for (const [index, size, offset] of [[0, 3, 0], [1, 2, 12], [2, 3, 20]]) {
+            gl.enableVertexAttribArray(index);
+            gl.vertexAttribPointer(index, size, gl.FLOAT, false, STRIDE, offset);
+          }
+          gl.bindBuffer(gl.ARRAY_BUFFER, pipeline.buffer);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(instances), gl.DYNAMIC_DRAW);
+          for (let column = 0; column < 4; column++) {
+            gl.enableVertexAttribArray(3 + column);
+            gl.vertexAttribPointer(3 + column, 4, gl.FLOAT, false, INSTANCE_STRIDE, column * 16);
+            gl.vertexAttribDivisor(3 + column, 1);
+          }
+          for (const [index, size, offset] of [[7, 3, 64], [8, 2, 76]]) {
+            gl.enableVertexAttribArray(index);
+            gl.vertexAttribPointer(index, size, gl.FLOAT, false, INSTANCE_STRIDE, offset);
+            gl.vertexAttribDivisor(index, 1);
+          }
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, geometry.vertices.length / FLOATS, instances.length / INSTANCE_FLOATS);
+        }
+      }
+    }
   }
 
   private emit(entity: DrawnEntity, context: DrawContext, group: (key: string, size: readonly [number, number]) => Group): boolean {
@@ -525,14 +626,24 @@ export class EntityLayer {
     const dye = DYE_COLORS[entity.color ?? 0] ?? DYE_COLORS[0];
     const wool: [number, number, number] = [(dye >> 16 & 255) / 255, (dye >> 8 & 255) / 255, (dye & 255) / 255];
     const headYaw = Math.max(-75, Math.min(75, (((entity.headYaw - entity.yaw) % 360) + 540) % 360 - 180));
-    const sinks = {
-      solid: (name: TextureName) => name === "wool" ? group("pack", packSize).solid : target.solid,
-      outer: () => target.outer,
-    };
-    emitModel(kind, slim,
-      { swing: entity.swing, amount: entity.amount, headYaw, pitch: entity.pitch },
-      { x: entity.x - eye[0], y: entity.y - eye[1], z: entity.z - eye[2], yaw: entity.yaw, scale: kind === "player" ? PLAYER_SCALE : 1 },
-      rects, sinks, wool);
+    const pose = { swing: entity.swing, amount: entity.amount, headYaw, pitch: entity.pitch };
+    const place = { x: entity.x - eye[0], y: entity.y - eye[1], z: entity.z - eye[2], yaw: entity.yaw, scale: kind === "player" ? PLAYER_SCALE : 1 };
+    if (!this.instancePipeline) {
+      emitModel(kind, slim, pose, place, rects, {
+        solid: name => name === "wool" ? group("pack", packSize).solid : target.solid,
+        outer: () => target.outer,
+      }, wool);
+      return true;
+    }
+    const rotations = poseRotations(kind, pose);
+    for (const geometry of modelGeometry(kind, slim)) {
+      const rect = rects[geometry.texture];
+      if (!rect) continue;
+      const destination = geometry.texture === "wool" ? group("pack", packSize) : target;
+      let instances = destination.instances.get(geometry);
+      if (!instances) destination.instances.set(geometry, instances = []);
+      instances.push(...modelTransform(geometry.part, rotations[geometry.part.name], place), ...(geometry.texture === "wool" ? wool : [1, 1, 1]), rect.x, rect.y);
+    }
     return true;
   }
 

@@ -1,10 +1,16 @@
-import { cameraMatrix, unitLook, type Vec3 } from "./camera.js";
+import { cameraMatrix, type Vec3 } from "./camera.js";
+import { RenderQuality, RENDER_IDLE_RECOVERY_MS } from "./render-quality.js";
+import { sky } from "./atmosphere.js";
+import { CameraSampler } from "./camera-sampler.js";
+import { TerrainScene } from "./terrain-scene.js";
+import { PendingSections, type SectionJob } from "./pending-sections.js";
+import { MeshWorkerClient, type MeshWorker } from "./mesh-worker-client.js";
 import type { EntityLayer } from "./entity-layer.js";
 import type { Atlas } from "./atlas.js";
 import { BREAK_STAGES, TILE_SIZE } from "./atlas.js";
 import { FIRST_LIQUID_MATERIAL, FLOW_TOP_MATERIAL_OFFSET, LIQUID_SPRITES, liquidFrameAt } from "./liquid.js";
-import { GHOST_NONE, splitGhosts } from "./ghosts.js";
-import { CUBE_VERTICES, describeMissingTexture, SECTION_SIZE, Terrain, VERTEX_POSITION_SCALE, MARK_OFFSET, SHADE_OFFSET, VERTEX_STRIDE, VERTEX_UV_SCALE, fillCube, sectionKey, type SectionPosition } from "./terrain.js";
+import { SectionBatch, sameRegion } from "./section-batch.js";
+import { CUBE_VERTICES, type Terrain, VERTEX_POSITION_SCALE, VERTEX_UV_SCALE, fillCube, type SectionPosition } from "./terrain.js";
 
 export type { SectionPosition, Vec3 };
 export type RendererStatus = "ready" | "unavailable" | "lost";
@@ -25,6 +31,18 @@ export interface RendererOptions {
   onStatus?: (status: RendererStatus) => void;
   onTextureStatus?: (textured: boolean) => void;
   onBreakingDrawn?: (drawn: boolean) => void;
+  clock?: () => number;
+  meshBudgetMs?: number;
+  workerFactory?: () => MeshWorker | null;
+}
+
+export interface MeshWork {
+  readonly cpuMs: number;
+  readonly uploadBytes: number;
+  readonly jobs: number;
+  readonly outstanding: number;
+  readonly maxJobMs: number;
+  readonly overruns: number;
 }
 
 interface Pipeline {
@@ -43,12 +61,6 @@ interface Pipeline {
   ghostTint: WebGLUniformLocation;
 }
 
-interface Mesh {
-  position: SectionPosition;
-  buffer: WebGLBuffer;
-  count: number;
-  liquids: number;
-}
 
 const breakVertexStride = 10 * Float32Array.BYTES_PER_ELEMENT;
 const pathVertexStride = 6 * Float32Array.BYTES_PER_ELEMENT;
@@ -75,8 +87,10 @@ out vec2 v_local;
 flat out vec2 v_tile;
 flat out float v_material;
 flat out float v_mark;
+out highp vec3 v_relative;
 void main() {
-  gl_Position = u_camera * vec4(a_position / u_positionScale + u_offset, 1.0);
+  v_relative = a_position / u_positionScale + u_offset;
+  gl_Position = u_camera * vec4(v_relative, 1.0);
   gl_PointSize = 7.0;
   v_color = a_color;
   v_shade = 1.0 - a_darkness;
@@ -87,7 +101,9 @@ void main() {
 }`;
 
 const fragmentSource = `#version 300 es
-precision mediump float;
+precision highp float;
+in highp vec3 v_relative;
+const vec3 sky = vec3(${sky.join(", ")});
 in vec3 v_color;
 in float v_shade;
 in vec2 v_local;
@@ -103,11 +119,33 @@ uniform vec4 u_liquidFrames[${LIQUID_SPRITES.length}];
 uniform float u_ghostAlpha;
 uniform vec4 u_ghostTint;
 out vec4 color;
+vec4 tileSample(vec2 tile, vec2 local, float level) {
+  float inset = 0.5 * exp2(level);
+  vec2 texel = tile * ${TILE_SIZE}.0 + clamp(local, inset, ${TILE_SIZE}.0 - inset);
+  return textureLod(u_atlas, texel / u_atlasSize, level);
+}
+vec4 terrainSample(vec2 tile, vec2 local) {
+  vec2 dx = dFdx(v_local), dy = dFdy(v_local);
+  vec2 width = clamp(abs(dx) + abs(dy), 0.0001, 1.0);
+  vec2 edge = floor(local + 0.5);
+  vec2 sharp = edge + clamp((local - edge) / width, -0.5, 0.5);
+  float span = max(dot(dx, dx), dot(dy, dy));
+  float lod = clamp(0.5 * log2(max(span, 1.0)), 0.0, ${Math.log2(TILE_SIZE)}.0);
+  float level = floor(lod);
+  vec4 filtered = tileSample(tile, level == 0.0 ? sharp : local, level);
+  if (lod > level) filtered = mix(filtered, tileSample(tile, local, level + 1.0), fract(lod));
+  if (v_material == 1.0 && filtered.a < 0.999) {
+    vec4 base = tileSample(tile, floor(local) + 0.5, 0.0);
+    float coverage = smoothstep(0.5, 0.7, filtered.a) * smoothstep(0.0, 1.0, lod);
+    vec3 solid = min(filtered.rgb / max(filtered.a, 0.5), vec3(1.0));
+    return mix(base, vec4(solid, 1.0), coverage);
+  }
+  return filtered;
+}
 vec4 surface() {
   if (u_overlay) {
     if (!u_textured || v_tile.x > 254.5) discard;
-    vec2 crack = v_tile * ${TILE_SIZE}.0 + clamp(v_local, 0.5, ${TILE_SIZE - 0.5}0);
-    vec4 stage = texture(u_atlas, crack / u_atlasSize);
+    vec4 stage = tileSample(v_tile, floor(v_local) + 0.5, 0.0);
     if (stage.a < 0.004) discard;
     return stage;
   }
@@ -123,11 +161,14 @@ vec4 surface() {
       vec4 frame = u_liquidFrames[sprite];
       if (all(equal(frame.xy, v_tile))) tile = frame.zw;
     }
-    vec2 texel = tile * ${TILE_SIZE}.0 + clamp(local, 0.5, ${TILE_SIZE - 0.5}0);
-    vec4 sampled = texture(u_atlas, texel / u_atlasSize);
+    vec4 sampled = terrainSample(tile, local);
     if (u_water) {
       if (sampled.a < 0.004) discard;
-      return vec4(sampled.rgb * vec3(0.247, 0.463, 0.894) * v_shade, sampled.a);
+      vec3 normal = normalize(cross(dFdx(v_relative), dFdy(v_relative)));
+      float grazing = 1.0 - clamp(abs(dot(normal, normalize(v_relative))), 0.0, 1.0);
+      float reflection = 0.42 * abs(normal.y) * pow(grazing, 4.0);
+      vec3 water = sampled.rgb * vec3(0.247, 0.463, 0.894) * v_shade;
+      return vec4(mix(water, sky, reflection), mix(sampled.a, 1.0, reflection));
     }
     if (sampled.a < 0.5) {
       if (v_material == 1.0) discard;
@@ -196,32 +237,32 @@ function makePipeline(gl: WebGL2RenderingContext): Pipeline | null {
 
 function openContext(canvas: HTMLCanvasElement): WebGL2RenderingContext | null {
   try {
-    return canvas.getContext("webgl2", { alpha: false });
+    return canvas.getContext("webgl2", { alpha: false, antialias: window.devicePixelRatio <= 1 });
   } catch {
     return null;
   }
 }
 
-function farToNear(meshes: Map<string, Mesh>, eye: Vec3): Mesh[] {
-  const distance = ({ position }: Mesh): number =>
-    position.reduce((sum, value, axis) => sum + (value * SECTION_SIZE + SECTION_SIZE / 2 - eye[axis]) ** 2, 0);
-  return [...meshes.values()].sort((a, b) => distance(b) - distance(a));
-}
-
 export class TerrainRenderer {
-  private readonly terrain: Terrain;
+  private readonly scene: TerrainScene;
+  private readonly camera: CameraSampler;
+  private readonly quality = new RenderQuality();
+  private lastFrame = 0;
+  private continuous = false;
+  private qualityTimer: number | null = null;
+  private sampledTerrain = false;
+  private readonly pending = new PendingSections();
+  private readonly mesher: MeshWorkerClient;
+  private visibleSections = 0;
+  private readonly clock: () => number;
+  private readonly meshBudgetMs: number;
+  private presented = false;
+  private work: MeshWork = { cpuMs: 0, uploadBytes: 0, jobs: 0, outstanding: 0, maxJobMs: 0, overruns: 0 };
   private readonly gl: WebGL2RenderingContext | null;
-  private readonly meshes = new Map<string, Mesh>();
-  private readonly waterMeshes = new Map<string, Mesh>();
-  private readonly air: ReadonlySet<number>;
-  private readonly emptyState: number;
-  private readonly ghosts = new Map<string, { position: SectionPosition; cells: Uint16Array }>();
-  private readonly missingGhosts: Terrain;
-  private readonly missingMeshes = new Map<string, Mesh>();
-  private readonly missingWaterMeshes = new Map<string, Mesh>();
+  private readonly batches: SectionBatch[];
+  private viewMatrix = new Float32Array(16) as Float32Array;
   private readonly resizeObserver: ResizeObserver;
   private pipeline: Pipeline | null = null;
-  private pose: { eye: Vec3; look: Vec3; yaw: number } | null = null;
   private entities: EntityLayer | null = null;
   private paths: PathOverlay[] = [];
   private pathVertices = new Float32Array(0);
@@ -237,16 +278,18 @@ export class TerrainRenderer {
   private frame: number | null = null;
   private disposed = false;
 
-  constructor(private readonly canvas: HTMLCanvasElement, options: RendererOptions) {
-    const air = [...options.airStateIds];
-    this.terrain = new Terrain(air, undefined, missing => console.warn(describeMissingTexture(missing)));
-    this.air = new Set(air);
-    this.emptyState = Math.min(...air);
-    this.missingGhosts = new Terrain(air);
+  constructor(private readonly canvas: HTMLCanvasElement, options: RendererOptions, private readonly onPresented?: () => void) {
+    this.scene = new TerrainScene(options.airStateIds);
+    this.mesher = new MeshWorkerClient(this.requestDraw, options.workerFactory);
+    this.clock = options.clock ?? (() => performance.now());
+    this.camera = new CameraSampler(this.clock);
+    this.meshBudgetMs = options.meshBudgetMs ?? 9;
+    if (!Number.isFinite(this.meshBudgetMs) || this.meshBudgetMs < 0) throw new RangeError("Expected a nonnegative mesh budget");
     this.onStatus = options.onStatus;
     this.onTextureStatus = options.onTextureStatus;
     this.onBreakingDrawn = options.onBreakingDrawn;
-    this.gl = openContext(canvas);
+    const gl = this.gl = openContext(canvas);
+    this.batches = gl ? Array.from({ length: 4 }, () => new SectionBatch(gl)) : [];
     canvas.addEventListener("webglcontextlost", this.onLost);
     canvas.addEventListener("webglcontextrestored", this.initialize);
     this.resizeObserver = new ResizeObserver(this.requestDraw);
@@ -288,8 +331,11 @@ export class TerrainRenderer {
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlas.image);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      // Stop at one texel per tile so smaller mip levels never mix neighboring atlas entries.
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, Math.log2(TILE_SIZE));
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       if (gl.getError() !== gl.NO_ERROR) throw new Error("Texture upload failed");
@@ -309,7 +355,11 @@ export class TerrainRenderer {
   }
 
   private setTextured(value: boolean): void {
-    for (const terrain of this.terrains()) terrain.setTextures(value ? this.atlas : null);
+    this.mesher.reset();
+    if (this.textured) for (const batch of this.batches) batch.clear();
+    this.pending.clear();
+    this.scene.setTextures(value ? this.atlas : null);
+    for (const terrain of this.scene.layers) terrain.markAllDirty();
     if (this.textured !== value) {
       this.textured = value;
       this.onTextureStatus?.(value);
@@ -318,40 +368,23 @@ export class TerrainRenderer {
   }
 
   replaceSection(position: SectionPosition, states: Uint16Array | null): void {
-    if (this.disposed || !this.terrain.replaceSection(position, states)) return;
-    this.splitGhosts(sectionKey(position));
-    this.requestDraw();
+    if (this.disposed) return;
+    const changed = this.scene.replaceSection(position, states);
+    const firstSample = !this.sampledTerrain;
+    this.sampledTerrain = true;
+    if (changed || firstSample) this.requestDraw();
   }
 
   // Cells holding GHOST_NONE have no ghost; null removes the section's ghosts.
   setGhosts(position: SectionPosition, cells: Uint16Array | null): void {
     if (this.disposed) return;
-    if (cells !== null && cells.length !== SECTION_SIZE ** 3) throw new RangeError("Expected 4096 ghost cells");
-    const key = sectionKey(position);
-    const stored = cells?.some(cell => cell !== GHOST_NONE) ? { position: [...position] as SectionPosition, cells: cells.slice() } : null;
-    if (stored) this.ghosts.set(key, stored);
-    else if (!this.ghosts.delete(key)) return;
-    this.splitGhosts(key, position);
+    this.scene.setGhosts(position, cells);
     this.requestDraw();
   }
 
-  private splitGhosts(key: string, removed?: SectionPosition): void {
-    const ghost = this.ghosts.get(key);
-    const position = ghost?.position ?? removed;
-    if (!position) return;
-    const { missing, conflict } = ghost
-      ? splitGhosts(ghost.cells, this.terrain.statesAt(key), this.air, this.emptyState)
-      : { missing: null, conflict: null };
-    this.missingGhosts.replaceSection(position, missing);
-    this.terrain.setMarks(position, conflict);
-  }
-
-  private terrains(): Terrain[] {
-    return [this.terrain, this.missingGhosts];
-  }
-
   removeSection(position: SectionPosition): void {
-    this.replaceSection(position, null);
+    if (this.disposed || !this.scene.replaceSection(position, null)) return;
+    this.requestDraw();
   }
 
   setEntityLayer(layer: EntityLayer | null): void {
@@ -391,14 +424,20 @@ export class TerrainRenderer {
   }
 
   clear(): void {
+    this.mesher.reset();
     this.stopLiquidTimer();
-    this.pose = null;
+    this.stopQualityTimer();
+    this.quality.reset();
+    this.continuous = false;
+    this.sampledTerrain = false;
+    this.camera.clear();
+    this.presented = false;
+    this.pending.clear();
     this.breaking = null;
     this.setBreakingDrawn(false);
     this.paths = [];
     this.pathVertices = new Float32Array(0);
-    this.ghosts.clear();
-    for (const terrain of this.terrains()) terrain.clear();
+    this.scene.clear();
     this.entities?.clear();
     this.releaseBuffers();
     if (this.gl && !this.gl.isContextLost()) this.gl.clear(this.gl.COLOR_BUFFER_BIT | this.gl.DEPTH_BUFFER_BIT);
@@ -407,13 +446,23 @@ export class TerrainRenderer {
 
   setPose(eye: Vec3, look: Vec3, yaw: number): void {
     if (this.disposed) return;
-    if (eye.length !== 3 || !eye.every(Number.isFinite)) throw new RangeError("Expected a finite eye position");
-    if (!Number.isFinite(yaw)) throw new RangeError("Expected a finite yaw");
-    const direction = unitLook(look);
-    const current = this.pose;
-    if (current?.yaw === yaw && eye.every((value, i) => value === current.eye[i] && direction[i] === current.look[i])) return;
-    this.pose = { eye: [...eye], look: direction, yaw };
+    if (this.camera.setPose(eye, look, yaw)) this.requestDraw();
+  }
+
+  setManual(value: boolean): void {
+    if (this.disposed) return;
+    this.camera.setManual(value);
     this.requestDraw();
+  }
+
+  snapCamera(): void {
+    if (this.disposed) return;
+    this.camera.snap();
+    this.requestDraw();
+  }
+
+  get meshWork(): MeshWork {
+    return this.work;
   }
 
   dispose(): void {
@@ -443,12 +492,13 @@ export class TerrainRenderer {
       return;
     }
     this.pipeline = pipeline;
+    this.camera.snap();
     if (this.atlas) this.uploadAtlas();
     this.entities?.attach(gl);
     gl.enable(gl.CULL_FACE);
     gl.enable(gl.DEPTH_TEST);
-    gl.clearColor(0.105, 0.143, 0.207, 1);
-    for (const terrain of this.terrains()) terrain.markAllDirty();
+    gl.clearColor(...sky, 1);
+    for (const terrain of this.scene.layers) terrain.markAllDirty();
     this.requestDraw();
     this.onStatus?.("ready");
   };
@@ -460,7 +510,13 @@ export class TerrainRenderer {
   };
 
   private stopDrawing(): void {
+    this.mesher.reset();
     this.stopLiquidTimer();
+    this.stopQualityTimer();
+    this.quality.reset();
+    this.continuous = false;
+    this.pending.clear();
+    this.presented = false;
     if (this.frame !== null) {
       cancelAnimationFrame(this.frame);
       this.frame = null;
@@ -469,7 +525,7 @@ export class TerrainRenderer {
     this.releaseBuffers();
     this.releaseTexture();
     this.entities?.release();
-    for (const terrain of this.terrains()) terrain.setTextures(null);
+    for (const terrain of this.scene.layers) terrain.setTextures(null);
     if (this.textured) {
       this.textured = false;
       this.onTextureStatus?.(false);
@@ -483,16 +539,9 @@ export class TerrainRenderer {
 
   private releaseBuffers(): void {
     if (this.gl && !this.gl.isContextLost()) {
-      for (const mesh of this.meshes.values()) this.gl.deleteBuffer(mesh.buffer);
-      for (const mesh of this.waterMeshes.values()) this.gl.deleteBuffer(mesh.buffer);
-      for (const mesh of this.missingMeshes.values()) this.gl.deleteBuffer(mesh.buffer);
-      for (const mesh of this.missingWaterMeshes.values()) this.gl.deleteBuffer(mesh.buffer);
       if (this.pathBuffer) this.gl.deleteBuffer(this.pathBuffer);
     }
-    this.meshes.clear();
-    this.waterMeshes.clear();
-    this.missingMeshes.clear();
-    this.missingWaterMeshes.clear();
+    for (const batch of this.batches) batch.clear();
     this.pathBuffer = null;
     this.releaseBreakBuffer();
   }
@@ -508,7 +557,7 @@ export class TerrainRenderer {
     const [x, y, z] = breaking.position;
     const tile = atlas.breakStages?.[breaking.stage];
     if (tile === undefined || !Number.isInteger(tile) || tile < 0 || tile >= atlas.columns * atlas.rows) return false;
-    if (!this.terrain.opaqueAt(x, y, z)) return false;
+    if (!this.scene.terrain.opaqueAt(x, y, z)) return false;
     this.breakBuffer ??= gl.createBuffer();
     if (!this.breakBuffer) {
       this.stopDrawing();
@@ -517,7 +566,7 @@ export class TerrainRenderer {
     }
 
     const count = fillCube(this.breakVertices, [x, y, z], eye, tile % atlas.columns, Math.floor(tile / atlas.columns),
-      (nx, ny, nz) => this.terrain.opaqueAt(nx, ny, nz));
+      (nx, ny, nz) => this.scene.terrain.opaqueAt(nx, ny, nz));
     if (count === 0) return false;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.breakBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, this.breakVertices.subarray(0, count * 10), gl.DYNAMIC_DRAW);
@@ -586,30 +635,15 @@ export class TerrainRenderer {
     gl.depthMask(true);
   }
 
-  private drawSections(gl: WebGL2RenderingContext, pipeline: Pipeline, eye: Vec3, meshes: Iterable<Mesh>): void {
+  private drawSections(gl: WebGL2RenderingContext, pipeline: Pipeline, eye: Vec3, batch: SectionBatch): void {
     gl.uniform1f(pipeline.positionScale, VERTEX_POSITION_SCALE);
     gl.uniform1f(pipeline.uvScale, VERTEX_UV_SCALE);
-    for (const { position, buffer, count } of meshes) {
-      gl.uniform3f(pipeline.offset,
-        position[0] * SECTION_SIZE - eye[0],
-        position[1] * SECTION_SIZE - eye[1],
-        position[2] * SECTION_SIZE - eye[2]);
-      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-      gl.vertexAttribPointer(0, 3, gl.SHORT, false, VERTEX_STRIDE, 0);
-      gl.vertexAttribPointer(1, 3, gl.UNSIGNED_BYTE, true, VERTEX_STRIDE, 6);
-      gl.vertexAttribPointer(2, 2, gl.UNSIGNED_BYTE, false, VERTEX_STRIDE, 9);
-      gl.vertexAttribPointer(3, 2, gl.UNSIGNED_BYTE, false, VERTEX_STRIDE, 11);
-      gl.vertexAttribPointer(4, 1, gl.UNSIGNED_BYTE, false, VERTEX_STRIDE, 13);
-      gl.vertexAttribPointer(5, 1, gl.UNSIGNED_BYTE, true, VERTEX_STRIDE, SHADE_OFFSET);
-      gl.vertexAttribPointer(6, 1, gl.UNSIGNED_BYTE, false, VERTEX_STRIDE, MARK_OFFSET);
-      gl.drawArrays(gl.TRIANGLES, 0, count);
-    }
+    this.visibleSections += batch.draw(this.viewMatrix, eye, pipeline.offset, batch !== this.batches[0]).visible;
   }
 
   // Sections are sorted far to near; quads inside one section are unsorted. Water faces against
   // water are culled by the mesher, so local overlaps are limited to a single surface layer.
   private drawWater(gl: WebGL2RenderingContext, pipeline: Pipeline, eye: Vec3): void {
-    const sorted = farToNear(this.waterMeshes, eye);
     gl.uniform1i(pipeline.water, 1);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -617,7 +651,7 @@ export class TerrainRenderer {
     gl.enableVertexAttribArray(4);
     gl.enableVertexAttribArray(5);
     gl.enableVertexAttribArray(6);
-    this.drawSections(gl, pipeline, eye, sorted);
+    this.drawSections(gl, pipeline, eye, this.batches[1]);
     gl.disableVertexAttribArray(6);
     gl.disableVertexAttribArray(5);
     gl.disableVertexAttribArray(4);
@@ -636,11 +670,12 @@ export class TerrainRenderer {
     gl.enableVertexAttribArray(4);
     gl.enableVertexAttribArray(5);
     gl.uniform4f(pipeline.ghostTint, missingTint[0], missingTint[1], missingTint[2], missingTint[3]);
-    for (const [meshes, water] of [[this.missingMeshes, false], [this.missingWaterMeshes, true]] as const) {
+    for (const [meshes, water] of [[this.batches[2], false], [this.batches[3], true]] as const) {
       if (meshes.size === 0) continue;
       gl.uniform1i(pipeline.water, water && textured ? 1 : 0);
-      this.drawSections(gl, pipeline, eye, farToNear(meshes, eye));
+      this.drawSections(gl, pipeline, eye, meshes);
     }
+    gl.disableVertexAttribArray(6);
     gl.uniform1i(pipeline.water, 0);
     gl.disableVertexAttribArray(5);
     gl.disableVertexAttribArray(4);
@@ -650,43 +685,75 @@ export class TerrainRenderer {
     gl.uniform1f(pipeline.ghostAlpha, 0);
   }
 
-  private syncMeshes(gl: WebGL2RenderingContext, terrain: Terrain, targets: readonly (readonly [Map<string, Mesh>, boolean])[]): boolean {
-    for (const [meshes] of targets) {
-      for (const [key, mesh] of meshes) {
-        if (terrain.hasSection(key)) continue;
-        gl.deleteBuffer(mesh.buffer);
-        meshes.delete(key);
-      }
+  private syncMeshes(gl: WebGL2RenderingContext, eye: Vec3, look: Vec3): boolean {
+    const layers = this.scene.layers;
+    this.pending.collect(layers, this.clock());
+    for (const [pass, batch] of this.batches.entries()) {
+      const terrain = layers[pass >> 1];
+      for (const key of batch.keys()) if (!terrain.hasSection(key)) batch.delete(key);
     }
 
-    for (const position of terrain.takeDirty()) {
-      const key = sectionKey(position);
-      for (const [meshes, waterOnly] of targets) {
-        const previous = meshes.get(key);
-        if (previous) {
-          gl.deleteBuffer(previous.buffer);
-          meshes.delete(key);
+    let cpuMs = 0, uploadBytes = 0, jobs = 0, maxJobMs = 0, overruns = 0;
+    const started = this.clock();
+    let dispatched = 0;
+    while ((this.pending.size || this.mesher.ready) && (jobs + dispatched === 0 || this.clock() - started < this.meshBudgetMs)) {
+      const completed = this.mesher.take();
+      if (!completed && this.mesher.size >= 12) break;
+      const job = completed?.job ?? this.pending.take(eye, look, this.clock());
+      if (!job) break;
+      const jobStart = this.clock();
+      const terrain: Terrain = layers[job.layer];
+      if (!completed && this.mesher.available) {
+        if (this.mesher.has(job)) continue;
+        if (this.mesher.submit(job, terrain.snapshot(job.position))) {
+          dispatched++;
+          const elapsed = this.clock() - jobStart;
+          maxJobMs = Math.max(maxJobMs, elapsed);
+          if (elapsed > this.meshBudgetMs) overruns++;
+          continue;
         }
-        const vertices = terrain.mesh(position, waterOnly);
-        if (!vertices) continue;
-        const buffer = gl.createBuffer();
-        if (!buffer) {
-          this.stopDrawing();
-          if (!gl.isContextLost()) this.onStatus?.("unavailable");
-          return false;
-        }
-        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-        gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
-        let liquids = 0;
-        if (this.atlas?.animations) {
-          for (let i = 13; i < vertices.length; i += VERTEX_STRIDE * 3) {
-            const material = vertices[i];
-            if (material >= FIRST_LIQUID_MATERIAL) liquids |= 1 << ((material - FIRST_LIQUID_MATERIAL) % LIQUID_SPRITES.length);
-          }
-        }
-        meshes.set(key, { position, buffer, count: vertices.length / VERTEX_STRIDE, liquids });
       }
+      let next = completed;
+      let current: SectionJob | null = job;
+      const matches = (other: SectionJob) => job.layer === other.layer && sameRegion(job.position, other.position);
+      const opaque = this.batches[job.layer * 2], water = this.batches[job.layer * 2 + 1];
+      while (current) {
+        const stale = next && !terrain.snapshotCurrent(current.position, next.snapshot);
+        if (stale) {
+          if (!terrain.hasSection(current.key)) break;
+          if (!current.retried) {
+            this.pending.retry(current);
+            break;
+          }
+          this.pending.takeMatching(other => other.layer === job.layer && other.key === current!.key);
+        }
+        const result = !stale && !this.mesher.failed ? next?.result : null;
+        const before = current === job ? jobStart : this.clock();
+        const vertices = result?.vertices ?? [terrain.mesh(current.position), terrain.mesh(current.position, true)];
+        cpuMs += result?.cpuMs ?? this.clock() - before;
+        if (result && current.layer === 0) for (const missing of result.missing) {
+          terrain.noteMissing(missing.state, missing.faces[0]);
+        }
+        opaque.set(current.key, current.position, vertices[0]);
+        water.set(current.key, current.position, vertices[1]);
+        jobs++;
+        if (this.clock() - started >= this.meshBudgetMs) break;
+        next = this.mesher.take(matches);
+        current = next?.job ?? (this.mesher.failed ? this.pending.takeMatching(matches) : null);
+      }
+      try {
+        uploadBytes += opaque.upload() + water.upload();
+      } catch {
+        this.stopDrawing();
+        if (!gl.isContextLost()) this.onStatus?.("unavailable");
+        return false;
+      }
+      const elapsed = this.clock() - jobStart;
+      maxJobMs = Math.max(maxJobMs, elapsed);
+      if (elapsed > this.meshBudgetMs) overruns++;
     }
+    this.work = { cpuMs, uploadBytes, jobs, outstanding: this.pending.size + this.mesher.size, maxJobMs, overruns };
+    if (this.mesher.ready || (this.pending.size > 0 && !this.mesher.busy)) this.requestDraw();
     return true;
   }
 
@@ -696,13 +763,11 @@ export class TerrainRenderer {
     this.liquidTimer = null;
   }
 
-  private updateLiquidFrames(gl: WebGL2RenderingContext, pipeline: Pipeline, atlas: Atlas, now: number): void {
+  private updateLiquidFrames(gl: WebGL2RenderingContext, pipeline: Pipeline, atlas: Atlas, now: number, eye: Vec3): void {
     this.liquidFrames.fill(255);
     let active = 0;
     if (atlas.animations) {
-      for (const meshes of [this.meshes, this.waterMeshes, this.missingMeshes, this.missingWaterMeshes]) {
-        for (const mesh of meshes.values()) active |= mesh.liquids;
-      }
+      for (const batch of this.batches) active |= batch.visibleLiquids(this.viewMatrix, eye);
     }
     const ticks = Math.floor(now / 50);
     let nextTick = Infinity;
@@ -721,6 +786,11 @@ export class TerrainRenderer {
     }
   }
 
+  private stopQualityTimer(): void {
+    if (this.qualityTimer !== null) window.clearTimeout(this.qualityTimer);
+    this.qualityTimer = null;
+  }
+
   private requestDraw = (): void => {
     if (!this.disposed && this.pipeline && this.frame === null) this.frame = requestAnimationFrame(this.draw);
   };
@@ -728,13 +798,19 @@ export class TerrainRenderer {
   private draw = (now: number): void => {
     this.frame = null;
     this.stopLiquidTimer();
-    const { gl, pipeline, pose } = this;
+    this.stopQualityTimer();
+    const { gl, pipeline } = this;
     if (!gl || !pipeline || gl.isContextLost()) return;
+    const sampledAt = this.clock();
+    const pose = this.camera.sample(sampledAt);
+    const moving = this.camera.movingAt(sampledAt);
+    if (!this.syncMeshes(gl, pose?.eye ?? [0, 0, 0], pose?.look ?? [0, 0, 1])) return;
+    if (moving) this.requestDraw();
 
-    if (!this.syncMeshes(gl, this.terrain, [[this.meshes, false], [this.waterMeshes, true]]) ||
-      !this.syncMeshes(gl, this.missingGhosts, [[this.missingMeshes, false], [this.missingWaterMeshes, true]])) return;
-
-    const scale = Math.min(window.devicePixelRatio, 2);
+    this.quality.sample(now, now - this.lastFrame, this.continuous);
+    this.lastFrame = now;
+    this.continuous = false;
+    const scale = Math.min(window.devicePixelRatio, 2) * this.quality.scale;
     const width = Math.max(1, Math.round(this.canvas.clientWidth * scale));
     const height = Math.max(1, Math.round(this.canvas.clientHeight * scale));
     if (this.canvas.width !== width) this.canvas.width = width;
@@ -742,12 +818,13 @@ export class TerrainRenderer {
     gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     if (!pose || gl.drawingBufferHeight === 0) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, null);
       this.setBreakingDrawn(false);
       return;
     }
 
     gl.useProgram(pipeline.program);
-    const camera = cameraMatrix(pose.look, gl.drawingBufferWidth / gl.drawingBufferHeight, pose.yaw);
+    const camera = this.viewMatrix = cameraMatrix(pose.look, gl.drawingBufferWidth / gl.drawingBufferHeight, pose.yaw);
     gl.uniformMatrix4fv(pipeline.camera, false, camera);
     gl.enableVertexAttribArray(0);
     gl.enableVertexAttribArray(1);
@@ -757,7 +834,7 @@ export class TerrainRenderer {
       gl.bindTexture(gl.TEXTURE_2D, this.texture);
       gl.uniform1i(pipeline.atlas, 0);
       gl.uniform2f(pipeline.atlasSize, this.atlas.columns * TILE_SIZE, this.atlas.rows * TILE_SIZE);
-      this.updateLiquidFrames(gl, pipeline, this.atlas, now);
+      this.updateLiquidFrames(gl, pipeline, this.atlas, now, pose.eye);
     }
     gl.uniform1i(pipeline.textured, useTexture ? 1 : 0);
     gl.enableVertexAttribArray(2);
@@ -765,22 +842,23 @@ export class TerrainRenderer {
     gl.enableVertexAttribArray(4);
     gl.enableVertexAttribArray(5);
     gl.enableVertexAttribArray(6);
-    this.drawSections(gl, pipeline, pose.eye, this.meshes.values());
+    this.visibleSections = 0;
+    this.drawSections(gl, pipeline, pose.eye, this.batches[0]);
     gl.disableVertexAttribArray(6);
     gl.disableVertexAttribArray(5);
     gl.disableVertexAttribArray(4);
     const drawn = useTexture && this.drawBreaking(gl, pipeline, pose.eye);
     if (this.pipeline) this.setBreakingDrawn(drawn);
     const entities = this.entities;
-    if (entities?.animating) {
+    if (entities?.entityCount) {
       entities.draw({ gl, camera, eye: pose.eye, atlas: useTexture ? this.atlas : null, atlasTexture: useTexture ? this.texture : null });
       gl.useProgram(pipeline.program);
       gl.activeTexture(gl.TEXTURE0);
       if (useTexture) gl.bindTexture(gl.TEXTURE_2D, this.texture);
-      this.requestDraw();
+      if (entities.animating) this.requestDraw();
     }
-    if (useTexture && this.waterMeshes.size > 0) this.drawWater(gl, pipeline, pose.eye);
-    if (this.ghosts.size > 0) this.drawGhosts(gl, pipeline, pose.eye, useTexture);
+    if (useTexture && this.batches[1].size > 0) this.drawWater(gl, pipeline, pose.eye);
+    if (this.scene.hasGhosts) this.drawGhosts(gl, pipeline, pose.eye, useTexture);
     gl.disableVertexAttribArray(2);
     gl.disableVertexAttribArray(3);
     if (useTexture) gl.bindTexture(gl.TEXTURE_2D, null);
@@ -788,5 +866,17 @@ export class TerrainRenderer {
     gl.disableVertexAttribArray(0);
     gl.disableVertexAttribArray(1);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    this.continuous = this.frame !== null;
+    if (!this.continuous && this.quality.scale < 1 && this.pipeline && !gl.isContextLost()) {
+      this.qualityTimer = window.setTimeout(() => {
+        this.qualityTimer = null;
+        this.requestDraw();
+      }, RENDER_IDLE_RECOVERY_MS);
+    }
+    if (!this.presented && this.sampledTerrain && this.pipeline && !gl.isContextLost() &&
+      (this.visibleSections > 0 || this.work.outstanding === 0)) {
+      this.presented = true;
+      this.onPresented?.();
+    }
   };
 }

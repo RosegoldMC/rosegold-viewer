@@ -12,7 +12,9 @@ module RosegoldViewer
   class Feed
     MAX_BATCH         = 16 * 1024
     private CHAT_SEND_TIMEOUT = 500.milliseconds
-    private RADIUS            = 2
+    private HORIZONTAL_RADIUS =  4
+    private VERTICAL_RADIUS   =  2
+    private SECTION_UPDATES   = 16
     private INTERVAL          = 50.milliseconds
     private DEBUG_INTERVAL    = 250.milliseconds
     private GHOST_FIELD       = 16
@@ -42,6 +44,7 @@ module RosegoldViewer
     @dirty = Set(Position).new
     @initial_sample = true
     @prefer_dirty = false
+    @extras_prefer_dirty = false
     @refresh_index = 0
     @last_sample : Time::Instant?
     @air : Array(UInt16)?
@@ -168,6 +171,7 @@ module RosegoldViewer
       @dirty.clear
       @initial_sample = true
       @prefer_dirty = false
+      @extras_prefer_dirty = false
       @refresh_index = 0
     end
 
@@ -223,7 +227,7 @@ module RosegoldViewer
       @sent_debug = changed_debug if changed_debug
       @sent_control = control
       kind, data = position ? read_section(world, position) : {nil, nil}
-      frame("ready", pose, position, kind, data, paths: changed_paths, hud: changed_hud, entities: changed_entities, debug: changed_debug, control: control, changed_control: changed_control, chat: chat)
+      frame("ready", pose, position, kind, data, paths: changed_paths, hud: changed_hud, entities: changed_entities, debug: changed_debug, control: control, changed_control: changed_control, chat: chat, world: position ? world : nil)
     rescue error
       fail_attachment(error)
       nil
@@ -514,11 +518,11 @@ module RosegoldViewer
     end
 
     private def inside?(position : Position, center : Position) : Bool
-      near?(position[0], center[0]) && near?(position[1], center[1]) && near?(position[2], center[2])
+      near?(position[0], center[0]) && near?(position[1], center[1], VERTICAL_RADIUS) && near?(position[2], center[2])
     end
 
-    private def near?(coordinate : Int32, center : Int32) : Bool
-      center - RADIUS <= coordinate <= center + RADIUS
+    private def near?(coordinate : Int32, center : Int32, radius : Int32 = HORIZONTAL_RADIUS) : Bool
+      center - radius <= coordinate <= center + radius
     end
 
     private def dirty(position : Position) : Nil
@@ -529,7 +533,7 @@ module RosegoldViewer
     private def dirty_column(x : Int32, z : Int32) : Nil
       if center = @center
         return unless near?(x, center[0]) && near?(z, center[2])
-        (center[1] - RADIUS..center[1] + RADIUS).each { |y| @dirty.add({x, y, z}) }
+        (center[1] - VERTICAL_RADIUS..center[1] + VERTICAL_RADIUS).each { |y| @dirty.add({x, y, z}) }
       end
     end
 
@@ -539,9 +543,9 @@ module RosegoldViewer
       @baseline.reject! { |position| !inside?(position, center) }
       @dirty.reject! { |position| !inside?(position, center) }
       @window.clear
-      (-RADIUS..RADIUS).each do |dx|
-        (-RADIUS..RADIUS).each do |dy|
-          (-RADIUS..RADIUS).each do |dz|
+      (-HORIZONTAL_RADIUS..HORIZONTAL_RADIUS).each do |dx|
+        (-VERTICAL_RADIUS..VERTICAL_RADIUS).each do |dy|
+          (-HORIZONTAL_RADIUS..HORIZONTAL_RADIUS).each do |dz|
             position = {center[0] + dx, center[1] + dy, center[2] + dz}
             @window << position
             @baseline.add(position) unless previous && inside?(position, previous)
@@ -552,6 +556,7 @@ module RosegoldViewer
         {(x - center[0]) ** 2 + (y - center[1]) ** 2 + (z - center[2]) ** 2, x, y, z}
       end
       @prefer_dirty = false
+      @extras_prefer_dirty = false
     end
 
     private def next_position(world : Rosegold::Dimension) : Position?
@@ -577,6 +582,32 @@ module RosegoldViewer
       @baseline.delete(position)
       @dirty.delete(position)
       position
+    end
+
+    private def pending_position : Position?
+      position = alternate_position(@extras_prefer_dirty)
+      @extras_prefer_dirty = !@extras_prefer_dirty if position
+      position
+    end
+
+    private def alternate_position(prefer_dirty : Bool) : Position?
+      first, second = prefer_dirty ? {@dirty, @baseline} : {@baseline, @dirty}
+      @window.find { |candidate| first.includes?(candidate) } || @window.find { |candidate| second.includes?(candidate) }
+    end
+
+    private def compact_section(data : Bytes) : Bytes
+      io = IO::Memory.new
+      start = 0
+      while start < 4096
+        finish = start + 1
+        while finish < 4096 && data[finish * 2] == data[start * 2] && data[finish * 2 + 1] == data[start * 2 + 1]
+          finish += 1
+        end
+        io.write_bytes((finish - start).to_u16, IO::ByteFormat::LittleEndian)
+        io.write(data[start * 2, 2])
+        start = finish
+      end
+      io.to_slice
     end
 
     private def now : Time::Instant
@@ -645,7 +676,7 @@ module RosegoldViewer
       frame(status)
     end
 
-    private def frame(status : String, pose : Pose? = nil, position : Position? = nil, kind : String? = nil, data : Bytes? = nil, *, paths : Paths::Snapshot? = nil, hud : Hud::Snapshot? = nil, entities : String? = nil, debug : Debug::Snapshot? = nil, control : ManualController::Snapshot? = nil, changed_control : Bool = false, chat : ChatHistory::Snapshot? = nil) : Bytes
+    private def frame(status : String, pose : Pose? = nil, position : Position? = nil, kind : String? = nil, data : Bytes? = nil, *, paths : Paths::Snapshot? = nil, hud : Hud::Snapshot? = nil, entities : String? = nil, debug : Debug::Snapshot? = nil, control : ManualController::Snapshot? = nil, changed_control : Bool = false, chat : ChatHistory::Snapshot? = nil, world : Rosegold::Dimension? = nil) : Bytes
       @seq += 1
       @status = status
       header = frame_header(status, pose, position, kind, paths, hud, entities, debug, control, changed_control, chat)
@@ -672,15 +703,42 @@ module RosegoldViewer
       if ghosts
         header = frame_header(status, pose, position, kind, paths, hud, entities, debug, control, changed_control, chat, ghosts)
       end
-      io = IO::Memory.new(2 + header.bytesize + (data.try(&.size) || 0) + (ghosts.try(&.sum { |_, section| section.try(&.bytes.size) || 0 }) || 0))
+      sections = [] of {Position, String, Bytes?}
+      payload_size = (data.try(&.size) || 0) + (ghosts.try(&.sum { |_, section| section.try(&.bytes.size) || 0 }) || 0)
+      if world && position
+        (SECTION_UPDATES - 1).times do
+          candidate = pending_position
+          break unless candidate
+          extra_kind, extra_data = read_section(world, candidate)
+          if extra_data
+            compact = compact_section(extra_data)
+            if compact.size < extra_data.size
+              extra_kind = "runs"
+              extra_data = compact
+            end
+          end
+          sections << {candidate, extra_kind, extra_data}
+          expanded = frame_header(status, pose, position, kind, paths, hud, entities, debug, control, changed_control, chat, ghosts, sections)
+          if 2 + expanded.bytesize + payload_size + (extra_data.try(&.size) || 0) > MAX_BATCH
+            sections.pop
+            break
+          end
+          header = expanded
+          payload_size += extra_data.try(&.size) || 0
+          @baseline.delete(candidate)
+          @dirty.delete(candidate)
+        end
+      end
+      io = IO::Memory.new(2 + header.bytesize + payload_size)
       io.write_bytes(header.bytesize.to_u16, IO::ByteFormat::LittleEndian)
       io << header
       io.write(data) if data
+      sections.each { |_, _, bytes| io.write(bytes) if bytes }
       ghosts.try &.each { |_, section| io.write(section.bytes) if section }
       io.to_slice
     end
 
-    private def frame_header(status, pose, position, kind, paths, hud, entities, debug, control, changed_control, chat, ghosts = nil) : String
+    private def frame_header(status, pose, position, kind, paths, hud, entities, debug, control, changed_control, chat, ghosts = nil, sections = nil) : String
       JSON.build do |json|
         json.object do
           json.field "epoch", @epoch
@@ -725,6 +783,19 @@ module RosegoldViewer
                       json.number z
                       json.number section.try(&.count) || 0
                     end
+                  end
+                end
+              end
+            end
+          end
+          if sections && !sections.empty?
+            json.field "sections" do
+              json.array do
+                sections.each do |extra_position, extra_kind, extra_data|
+                  json.object do
+                    json.field "position", extra_position
+                    json.field "kind", extra_kind
+                    json.field "runs", extra_data.not_nil!.size // 4 if extra_kind == "runs"
                   end
                 end
               end

@@ -305,8 +305,10 @@ test("grant starts neutral; Intervene sends once before lock, play starts only a
   assert.deepEqual(vc.outbound().i, [7, 5, 1, 0, 0, 0, 0, -1]);
   assert.deepEqual(vc.outbound().i, [7, 6, 1, 0, 0, 0, 0, -1]);
   feed(ctl({ ack: 4, mode: "play" }));
+  assert.equal(log.states.at(-1).playConfirmed, false);
   assert.equal(vc.outbound().i[3], 0);
   feed(ctl({ ack: 5, mode: "play" }));
+  assert.equal(log.states.at(-1).playConfirmed, true);
   assert.equal(vc.outbound().i[3], 1);
 });
 

@@ -41,7 +41,7 @@ test("meshes x-fastest, then z, then y, with outward facing triangles", () => {
   world.replaceSection(position, section([2, 3, 5]));
   assert.equal(cellIndex(2, 3, 5), 850);
   const vertices = world.mesh(position);
-  assert.equal(VERTEX_POSITION_SCALE, 32);
+  assert.equal(VERTEX_POSITION_SCALE, 64);
   assert.equal(VERTEX_STRIDE, 16);
   assert.equal(vertices.length, 6 * bytesPerFace);
   const xyz = [new Set(), new Set(), new Set()];
@@ -350,7 +350,7 @@ test("packs signed fractional positions, uv, tiles and the explicit cutout byte"
   assert.deepEqual(quadSource.calls, [["rail", 3]]);
   assert.equal(vertices.length, (6 + 6 + 12) * VERTEX_STRIDE);
   const view = new DataView(vertices.buffer, vertices.byteOffset);
-  assert.equal(view.getInt16(2, true), -2, "y = -1/16 is -2 in 1/32 units");
+  assert.equal(view.getInt16(2, true), -VERTEX_POSITION_SCALE / 16, "y = -1/16 in position units");
   assert.deepEqual(point(vertices, 0), [0, -1 / 16, 0]);
   assert.deepEqual(point(vertices, 2 * VERTEX_STRIDE), [1, 0.5, 1]);
   assert.deepEqual([...vertices.subarray(9, 11)], [0, 32]);
@@ -490,7 +490,22 @@ test("packed iron bar caps do not overlap the faces of blocks above and below", 
     if (normal(mesh, i)[1] !== 0) yByTile[tileAt(mesh, i)[0]].add(point(mesh, i)[1]);
   }
   assert.deepEqual(yByTile[0], new Set([0, 1, 2, 3]), "stone faces remain at block boundaries");
-  assert.deepEqual(yByTile[1], new Set([1 + 1 / VERTEX_POSITION_SCALE, 2 - 1 / VERTEX_POSITION_SCALE]));
+  assert.deepEqual(yByTile[1], new Set([1 + 1 / 32, 2 - 1 / 32]));
+});
+
+test("leaf litter 1/64 above an opaque block stays above the floor at the top of a section", () => {
+  const litter = { corners: [0, 0.0156, 0, 0, 0.0156, 1, 1, 0.0156, 1, 1, 0.0156, 0], uv: [0, 0, 0, 1, 1, 1, 1, 0], face: 0 };
+  const world = new Terrain([0]);
+  world.replaceSection(origin, section([0, 14, 0, 1], [0, 15, 0, 2]));
+  world.setTextures({ columns: 2, tilesFor: state => Array(6).fill(state - 1), modelFor: state => state === 2 ? "mesh" : undefined,
+    meshes: [{ cutout: true, quads: [litter] }] });
+  const mesh = world.mesh(origin);
+  const view = new DataView(mesh.buffer, mesh.byteOffset);
+  const heights = [];
+  for (let i = 0; i < mesh.length; i += VERTEX_STRIDE) {
+    if (mesh[i + 11] === 1) heights.push(view.getInt16(i + 2, true) / VERTEX_POSITION_SCALE);
+  }
+  assert.deepEqual(heights, Array(6).fill(15 + 1 / 64));
 });
 
 test("crop emits exactly the shared model quads; non-finite variants are not cached", () => {
@@ -635,6 +650,19 @@ test("uses loaded geometry, cutout material and bound tiles and forgets them whe
 
 const SHADE_OFFSET = 14;
 const brightness = (vertices, index) => 1 - vertices[index + SHADE_OFFSET] / 255;
+
+function vertexBrightness(vertices, face, vertex) {
+  const found = [];
+  for (let start = 0; start < vertices.length; start += bytesPerFace) {
+    if (faceOf(normal(vertices, start)) !== face) continue;
+    for (let i = start; i < start + bytesPerFace; i += VERTEX_STRIDE) {
+      if (point(vertices, i).every((value, axis) => value === vertex[axis])) found.push(brightness(vertices, i));
+    }
+  }
+  assert.ok(found.length, `face ${face} vertex ${vertex} exists`);
+  assert.ok(found.every(value => value === found[0]));
+  return found[0];
+}
 const faceOf = n => {
   const axis = n.findIndex(value => value !== 0);
   return axis * 2 + (n[axis] > 0 ? 0 : 1);
@@ -688,4 +716,103 @@ test("shading leaves tile, cutout and liquid material bytes unchanged and covers
   }
   assert.ok(tops.every(([, b]) => b === 1));
   assert.ok(sides.every(([face, b]) => Math.abs(b - [0.6, 0.6, 0, 0.5, 0.8, 0.8][face]) < 1 / 255));
+});
+
+for (let face = 0; face < 6; face++) {
+  test(`vertex AO combines two sides and a diagonal on face ${face}`, () => {
+    const axis = face >> 1, a = (axis + 1) % 3, b = (axis + 2) % 3;
+    const base = [5, 5, 5];
+    base[axis] += face % 2 === 0 ? 1 : -1;
+    const sideA = [...base], sideB = [...base], diagonal = [...base];
+    sideA[a]--; sideB[b]--; diagonal[a]--; diagonal[b]--;
+    const vertex = [5, 5, 5];
+    if (face % 2 === 0) vertex[axis]++;
+    for (const [occluders, ao] of [[[], 1], [[sideA], 0.8], [[diagonal], 0.8], [[sideA, diagonal], 0.6], [[sideA, sideB], 0.4], [[sideA, sideB, diagonal], 0.4]]) {
+      const world = new Terrain([0]);
+      world.replaceSection(origin, section([5, 5, 5], ...occluders));
+      const actual = vertexBrightness(world.mesh(origin), face, vertex);
+      assert.ok(Math.abs(actual - [0.6, 0.6, 1, 0.5, 0.8, 0.8][face] * ao) < 1 / 255);
+    }
+  });
+}
+
+test("AO flips the quad diagonal without changing winding, UVs, tiles, or marks", () => {
+  const world = new Terrain([0]);
+  world.replaceSection(origin, section([5, 5, 5], [6, 6, 4]));
+  world.setTextures({ columns: 4, tilesFor: () => [3, 3, 3, 3, 3, 3] });
+  const marks = new Uint8Array(SECTION_VOLUME);
+  marks[cellIndex(5, 5, 5)] = 7;
+  world.setMarks(origin, marks);
+  const vertices = world.mesh(origin);
+  const top = 2 * bytesPerFace;
+  assert.deepEqual(normal(vertices, top).map(value => value || 0), [0, 1, 0]);
+  assert.deepEqual(normal(vertices, top + 3 * VERTEX_STRIDE).map(value => value || 0), [0, 1, 0]);
+  assert.deepEqual([0, 1, 2, 3, 4, 5].map(i => point(vertices, top + i * VERTEX_STRIDE)),
+    [[5, 6, 5], [5, 6, 6], [6, 6, 5], [5, 6, 6], [6, 6, 6], [6, 6, 5]]);
+  for (let i = top; i < top + bytesPerFace; i += VERTEX_STRIDE) {
+    const [x, , z] = point(vertices, i);
+    assert.deepEqual([...vertices.subarray(i + 9, i + 11)], [(x - 5) * 32, (z - 5) * 32]);
+    assert.deepEqual(tileAt(vertices, i), [3, 0]);
+    assert.equal(vertices[i + 13], 0);
+    assert.equal(vertices[i + 15], 7);
+  }
+});
+
+test("only opaque neighbors occlude vertex light", () => {
+  for (const model of ["glass", "leaves", "slab", "cross", "water", "lava"]) {
+    const world = new Terrain([0]);
+    world.setTextures({ columns: 1, tilesFor: () => [0, 0, 0, 0, 0, 0], modelFor: state => state === 2 ? model : undefined, opaqueFor: () => false });
+    world.replaceSection(origin, section([5, 5, 5], [4, 6, 5, 2], [5, 6, 4, 2]));
+    assert.equal(vertexBrightness(world.mesh(origin), 2, [5, 6, 5]), 1, model);
+  }
+});
+
+for (const neighbor of [[1, 0, 0], [1, 1, 0], [1, 1, 1], [-1, -1, -1]]) {
+  test(`AO reads and invalidates section boundary ${neighbor}`, () => {
+    const world = new Terrain([0]);
+    const negative = neighbor[0] < 0;
+    const target = neighbor.map(value => value < 0 ? 0 : value > 0 ? 15 : 14);
+    const blocker = neighbor.map(value => value > 0 ? 0 : 15);
+    const face = negative ? 3 : 2;
+    const vertex = target.map(value => value + Number(!negative));
+    world.replaceSection(origin, section(target));
+    world.takeDirty();
+    world.replaceSection(neighbor, section(blocker));
+    assert.ok(world.takeDirty().some(position => position.join() === origin.join()));
+    assert.ok(vertexBrightness(world.mesh(origin), face, vertex) < [0.6, 0.6, 1, 0.5, 0.8, 0.8][face]);
+    world.replaceSection(neighbor, null);
+    assert.deepEqual(world.takeDirty(), [origin]);
+    assert.ok(Math.abs(vertexBrightness(world.mesh(origin), face, vertex) - [0.6, 0.6, 1, 0.5, 0.8, 0.8][face]) < 1 / 255);
+  });
+}
+
+test("water and lava preserve directional light beside opaque AO occluders", () => {
+  for (const model of ["water", "lava"]) {
+    const world = new Terrain([0]);
+    world.setTextures({ columns: 1, tilesFor: () => [0, 0, 0, 0, 0, 0], modelFor: state => state === 2 ? model : undefined, variantFor: () => 8 });
+    world.replaceSection(origin, section([5, 5, 5, 2], [4, 5, 5, 2], [4, 6, 5, 2], [6, 5, 5, 2], [6, 6, 5, 2], [5, 6, 4], [4, 6, 4]));
+    const vertices = world.mesh(origin, model === "water");
+    assert.equal(vertexBrightness(vertices, 2, [5, 6, 5]), 1, model);
+  }
+});
+
+test("partial boundary models interpolate AO at fractional vertices", () => {
+  const world = new Terrain([0]);
+  const top = { corners: [0.25, 1, 0.25, 0.25, 1, 0.75, 0.75, 1, 0.75, 0.75, 1, 0.25], face: 2, boundary: 2 };
+  world.setTextures({ columns: 1, tilesFor: () => [0, 0, 0, 0, 0, 0], modelFor: state => state === 2 ? "mesh" : undefined, variantFor: () => 0, meshes: [{ quads: [top], cutout: false }] });
+  world.replaceSection(origin, section([5, 5, 5, 2], [4, 6, 4]));
+  const actual = vertexBrightness(world.mesh(origin), 2, [5.25, 6, 5.25]);
+  assert.ok(Math.abs(actual - (1 - 0.2 * 0.75 * 0.75)) < 1 / 255);
+});
+
+test("interior edits leave diagonal sections clean, but changed boundary corners rebuild them", () => {
+  const world = new Terrain([0]);
+  const diagonal = [1, 1, 1];
+  world.replaceSection(origin, section([15, 15, 15]));
+  world.replaceSection(diagonal, section([0, 0, 0], [5, 5, 5]));
+  world.takeDirty();
+  world.replaceSection(diagonal, section([0, 0, 0], [6, 5, 5]));
+  assert.deepEqual(world.takeDirty(), [diagonal]);
+  world.replaceSection(diagonal, section([6, 5, 5]));
+  assert.deepEqual(world.takeDirty(), [diagonal, origin]);
 });

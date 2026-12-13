@@ -2,45 +2,102 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="same-origin">
-  <title>Rosegold Terrain Viewer</title>
+  <meta name="theme-color" content="#17191b">
+  <title>Rosegold Viewer</title>
   <link rel="stylesheet" href="viewer.css">
   <script defer src="viewer-bundle.js"></script>
 </head>
-<body>
+<body data-attached="false" data-mode="view">
+  <svg class="svg-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
+    <symbol id="rose-mark" viewBox="0 0 32 32"><path d="m16 2 12 7v14l-12 7L4 23V9Z"/><path d="m4 9 12 7 12-7M16 16v14M10 5.5l12 7v7l-6 3.5-6-3.5v-7l6-3.5 6 3.5"/></symbol>
+    <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></symbol>
+    <symbol id="icon-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+    <symbol id="icon-box" viewBox="0 0 24 24"><path d="m12 3 9 5v9l-9 5-9-5V8Zm-9 5 9 5 9-5M12 13v9M7.5 5.5l9 5"/></symbol>
+    <symbol id="icon-chat" viewBox="0 0 24 24"><path d="M20 4H4v13h4v4l5-4h7ZM8 8h8M8 12h5"/></symbol>
+  </defs></svg>
   <main>
-    <h1 class="sr-only">Rosegold Terrain Viewer</h1>
-    <div id="connection" class="connection" role="group" aria-label="Viewer connection">
-      <form method="post" action="/session" autocomplete="off" novalidate>
-        <label for="secret">Pairing secret</label>
-        <div class="controls">
-          <input id="secret" type="password" autocapitalize="off" autocomplete="off" spellcheck="false">
-          <button id="connect" type="submit" disabled>Pair</button>
+    <h1 class="sr-only">Rosegold Viewer</h1>
+    <section id="connection" class="connection" aria-labelledby="pair-heading">
+      <div class="entry-art" aria-hidden="true">
+        <div class="entry-brand"><svg class="brand-mark"><use href="#rose-mark"/></svg><span>rosegold<span class="brand-sub"> / viewer</span></span></div>
+        <svg class="world-art" viewBox="0 0 720 560" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="island-side" x1="200" y1="300" x2="410" y2="540" gradientUnits="userSpaceOnUse"><stop stop-color="#574344"/><stop offset="1" stop-color="#28292c"/></linearGradient>
+            <linearGradient id="island-top" x1="160" y1="210" x2="550" y2="400" gradientUnits="userSpaceOnUse"><stop stop-color="#697165"/><stop offset="1" stop-color="#384c47"/></linearGradient>
+            <linearGradient id="river" x1="300" y1="250" x2="410" y2="430" gradientUnits="userSpaceOnUse"><stop stop-color="#9bb3ac"/><stop offset="1" stop-color="#617f7d"/></linearGradient>
+            <radialGradient id="art-glow"><stop stop-color="#bd8c78" stop-opacity=".15"/><stop offset="1" stop-color="#bd8c78" stop-opacity="0"/></radialGradient>
+            <pattern id="art-grid" width="64" height="37" patternUnits="userSpaceOnUse" patternTransform="matrix(1 0 0 1 8 0)"><path d="m0 0 64 37M64 0 0 37" stroke="#dbb4a0" stroke-opacity=".045"/></pattern>
+            <g id="art-tree"><path d="M-5 3h10v43l-5 3-5-3Z" fill="#796557"/><path d="m0-69 33 19v38L0 7l-33-19v-38Z" fill="#42544b"/><path d="m0-69 33 19L0-31l-33-19Z" fill="#83917b"/><path d="M0-31 33-50v38L0 7Z" fill="#35463f"/><path d="m-33-50 33 19V7l-33-19Z" fill="#60755e"/><path d="m-25-47 25 14 26-14" stroke="#b2b299" stroke-opacity=".2"/></g>
+            <g id="art-pine"><path d="M-4 0h8v36l-4 3-4-3Z" fill="#796557"/><path d="m0-91 32 72L0 0l-32-19Z" fill="#5f7267"/><path d="m0-91 32 72L0 0Z" fill="#354b45"/><path d="m0-60 32 41L0-1l-32-18" stroke="#93a08a" stroke-opacity=".22"/></g>
+          </defs>
+          <ellipse cx="362" cy="281" rx="321" ry="260" fill="url(#art-glow)"/>
+          <path d="M360 48 691 239v85L360 515 29 324v-85Z" fill="url(#art-grid)"/>
+          <g stroke="#d4ae97" stroke-opacity=".19"><path d="m77 326 283 163 284-163M109 345v24m502-24v24M360 489v27"/><path d="m93 227 267-154 267 154" stroke-dasharray="3 8"/><path d="M360 53v32m-16-16h32"/></g>
+          <circle cx="513" cy="134" r="46" fill="#d5a28a" fill-opacity=".13"/><circle cx="513" cy="134" r="34" stroke="#d5a28a" stroke-opacity=".6"/><path d="M469 134h88" stroke="#d5a28a" stroke-opacity=".3"/>
+          <path d="m126 289 224-129 236 137-224 130Z" fill="url(#island-top)"/>
+          <path d="m126 289 236 138v73l-43-25v-19l-44-25v-17l-51-29v-22l-54-31v-24l-44-25Z" fill="url(#island-side)"/>
+          <path d="m362 427 224-130v40l-45 26v32l-59 34v21l-59 34v-20l-61 36Z" fill="#303d3b"/>
+          <path d="m126 289 236 138 224-130" stroke="#b0b396" stroke-opacity=".5"/>
+          <path d="m170 315 192 111v31m-87-81v55m44-29v73m104-84v73m59-107v72m59-107v41" stroke="#b8a188" stroke-opacity=".11"/>
+          <path d="m325 175 38 22-47 27 58 34-21 12 100 58-50 29 29 17-51 30-50-29 35-20-100-58 40-23-57-33Z" fill="url(#river)"/>
+          <path d="m381 404 30-17v57l-15 9v-29l-15 9Z" fill="#83a4a1" fill-opacity=".6"/>
+          <path d="m296 238 42 24m-24 20 88 51m-39 24 26 15" stroke="#d0ded1" stroke-opacity=".5" stroke-width="2"/>
+          <path d="m180 262 62-36 48 28-62 36Z" fill="#8b9072"/><path d="m180 262 48 28v16l-48-28Z" fill="#64715c"/><path d="m228 290 62-36v16l-62 36Z" fill="#465d4d"/>
+          <path d="m396 241 45-26 49 28-45 26Z" fill="#a09b7d"/><path d="m396 241 49 28v18l-49-28Z" fill="#6e7561"/><path d="m445 269 45-26v18l-45 26Z" fill="#51614f"/>
+          <use href="#art-tree" transform="translate(230 217)"/><use href="#art-pine" transform="translate(282 193) scale(.78)"/>
+          <use href="#art-pine" transform="translate(450 214)"/><use href="#art-tree" transform="translate(496 264) scale(.8)"/>
+          <use href="#art-tree" transform="translate(202 302) scale(.7)"/>
+          <g><path d="m427 329 15-9 15 9-15 9Z" fill="#d8ae95"/><path d="m427 329 15 9v17l-15-9Z" fill="#b37f69"/><path d="m442 338 15-9v17l-15 9Z" fill="#815d52"/><path d="m435 353 7 4v15l-7-4m10-10 7-4v15l-7 4" fill="#46484c"/><path d="m435 313 8-5 8 5v10l-8 5-8-5Z" fill="#e1c6a6"/><path d="m443 318 8-5v10l-8 5Z" fill="#ad8d77"/></g>
+          <g stroke="#caa38a" stroke-opacity=".5"><path d="m111 403 41 24m-31-29 41 24M573 201l31 18m-21-23 31 18"/><path d="M84 281h12m-6-6v12M618 385h12m-6-6v12"/></g>
+          <path d="m550 422 22-13 23 13-23 13Z" fill="#7d806c"/><path d="m550 422 22 13v20l-22-13Z" fill="#4b4e46"/><path d="m572 435 23-13v20l-23 13Z" fill="#343f39"/>
+          <path d="m96 207 19-11 18 11-18 11Z" fill="#7d806c"/><path d="m96 207 19 11v17l-19-11Z" fill="#4b4e46"/><path d="m115 218 18-11v17l-18 11Z" fill="#343f39"/>
+        </svg>
+      </div>
+      <div class="entry-content">
+        <div class="entry-mobile-brand"><svg class="brand-mark"><use href="#rose-mark"/></svg><span>rosegold <span class="brand-sub">/ viewer</span></span></div>
+        <div class="pair-body">
+          <h2 id="pair-heading">Pair with your bot</h2>
+          <p class="pair-description">You’ll start in watch mode. Your script keeps running.</p>
+          <form method="post" action="/session" autocomplete="off" novalidate>
+            <label for="secret">Pairing secret</label>
+            <p id="secret-help" class="field-help">Use the secret printed alongside your viewer URL.</p>
+            <div class="controls"><input id="secret" type="password" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="Enter your pairing secret" aria-describedby="secret-help pair-error"><button id="connect" type="submit" disabled>Connect to viewer <svg class="ui-icon"><use href="#icon-arrow"/></svg></button></div>
+            <output id="pair-error" role="alert" hidden></output>
+            <label class="remember"><input id="remember" type="checkbox"><span>Remember this pairing<span class="field-help">Only on a device you trust. Not for shared devices.</span></span></label>
+          </form>
         </div>
-        <label class="remember"><input id="remember" type="checkbox"> Remember me</label>
-      </form>
-    </div>
-    <div id="viewer-status">
-      <output id="feed-status" aria-live="polite">Disconnected</output>
-      <output id="texture-status" aria-live="polite" hidden></output>
-      <output id="renderer-status" role="alert" hidden></output>
-    </div>
+      </div>
+    </section>
     <div class="viewport">
       <canvas aria-label="Terrain from the bot's viewpoint"></canvas>
+      <header class="viewer-toolbar">
+        <div class="mode-badge"><svg class="brand-mark" aria-hidden="true"><use href="#rose-mark"/></svg><div><output id="mode-label" aria-live="polite">Watching</output></div></div>
+        <button id="view-toggle" type="button" aria-label="View settings" aria-expanded="false" aria-controls="view-panel"><svg class="ui-icon" aria-hidden="true"><use href="#icon-settings"/></svg><span>View</span></button>
+      </header>
+      <section id="view-panel" aria-labelledby="view-heading" hidden>
+        <div class="panel-heading"><div><h2 id="view-heading">View settings</h2></div><button id="view-close" class="icon-button" type="button" aria-label="Close view settings"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
+        <p>Choose what appears while watching. Play controls and important notices always stay visible.</p>
+        <label class="setting"><span>Player HUD<small>Hotbar, health, and hunger</small></span><input id="show-hud" type="checkbox" checked></label>
+        <label class="setting"><span>Recent chat<small>Messages from the server</small></span><input id="show-chat" type="checkbox" checked></label>
+        <label class="setting"><span>Routine cues<small>Tips and checkpoint updates</small></span><input id="show-cues" type="checkbox" checked></label>
+        <div class="view-footer"><span><kbd>F3</kbd> Diagnostics</span><button id="view-reset" class="quiet-button" type="button">Reset defaults</button></div>
+      </section>
+      <div class="status-stack">
+        <output id="scene-status" role="status" aria-live="polite" hidden></output>
+        <div id="viewer-status"><output id="feed-status" aria-live="polite">Disconnected</output><output id="texture-status" aria-live="polite" hidden></output><output id="renderer-status" role="alert" hidden></output></div>
+        <p id="control-notice" role="status" hidden></p>
+        <p id="script-status" role="status" hidden></p>
+        <aside id="cue" role="status" aria-live="polite" aria-atomic="true" hidden><canvas class="icon" width="16" height="16" aria-hidden="true" hidden></canvas><div><strong id="cue-heading"></strong><span id="cue-text"></span></div></aside>
+      </div>
       <div id="hud" aria-label="Player status" hidden>
-        <div id="mining" hidden>
-          <label for="mining-progress">Breaking</label>
-          <progress id="mining-progress" max="100" value="0"></progress>
-          <output for="mining-progress">0%</output>
-        </div>
+        <div id="mining" hidden><label for="mining-progress">Breaking</label><progress id="mining-progress" max="100" value="0"></progress><output for="mining-progress">0%</output></div>
         <p id="ice-road" role="status" hidden>Ice road active</p>
-        <div id="hud-stats">
-          <div id="hearts" class="meter" aria-hidden="true"></div>
-          <div id="hunger" class="meter" aria-hidden="true"></div>
-          <p class="sr-only">Health <span id="hud-health">0</span>, food <span id="hud-food">0</span> of 20</p>
-        </div>
         <p id="hud-held">Empty hand</p>
+        <div id="hud-stats"><div id="hearts" class="meter" aria-hidden="true"></div><div id="hunger" class="meter" aria-hidden="true"></div><p class="sr-only">Health <span id="hud-health">0</span>, food <span id="hud-food">0</span> of 20</p></div>
         <ol id="hud-slots" aria-label="Hotbar">
           <li><span class="key">1</span><canvas class="icon" width="16" height="16" aria-hidden="true" hidden></canvas><span class="item"></span><span class="count"></span></li>
           <li><span class="key">2</span><canvas class="icon" width="16" height="16" aria-hidden="true" hidden></canvas><span class="item"></span><span class="count"></span></li>
@@ -53,77 +110,34 @@
           <li><span class="key">9</span><canvas class="icon" width="16" height="16" aria-hidden="true" hidden></canvas><span class="item"></span><span class="count"></span></li>
         </ol>
       </div>
-      <aside id="cue" role="status" aria-live="polite" aria-atomic="true" hidden>
-        <canvas class="icon" width="16" height="16" aria-hidden="true" hidden></canvas>
-        <div><strong id="cue-heading"></strong><span id="cue-text"></span></div>
-      </aside>
-      <div id="debug" aria-hidden="true" hidden>
-        <div id="debug-left" class="column"></div>
-        <div id="debug-right" class="column"></div>
-      </div>
+      <div id="debug" aria-hidden="true" hidden><div id="debug-left" class="column"></div><div id="debug-right" class="column"></div></div>
       <div id="touch" aria-label="Touch controls" hidden>
-        <div id="touch-stick" class="zone" data-touch="stick" aria-hidden="true"><span id="touch-thumb"></span></div>
-        <div id="touch-look" class="zone" data-touch="look" aria-hidden="true"></div>
-        <div id="touch-menu">
-          <button type="button" data-action="pause">Pause</button>
-          <button type="button" data-action="inventory">Inventory</button>
-          <button type="button" data-action="chat">Chat</button>
-          <button type="button" data-action="command" aria-label="Command">/</button>
-        </div>
-        <div id="touch-buttons">
-          <button type="button" data-touch="attack">Attack</button>
-          <button type="button" data-touch="use">Use</button>
-          <button type="button" data-touch="jump">Jump</button>
-          <button type="button" data-action="sprint" aria-pressed="false">Sprint</button>
-          <button type="button" data-action="sneak" aria-pressed="false">Sneak</button>
-        </div>
+        <div id="touch-stick" class="zone" data-touch="stick" aria-hidden="true"><span id="touch-thumb"></span></div><div id="touch-look" class="zone" data-touch="look" aria-hidden="true"></div>
+        <div id="touch-menu"><button type="button" data-action="pause" aria-label="Pause play"><svg class="ui-icon" aria-hidden="true"><use href="#icon-pause"/></svg><span>Pause</span></button><button type="button" data-action="inventory" aria-label="Open inventory"><svg class="ui-icon" aria-hidden="true"><use href="#icon-box"/></svg><span>Inventory</span></button><button type="button" data-action="chat" aria-label="Open chat"><svg class="ui-icon" aria-hidden="true"><use href="#icon-chat"/></svg><span>Chat</span></button><button type="button" data-action="command" aria-label="Command">/</button></div>
+        <div id="touch-buttons"><button type="button" data-touch="attack">Attack</button><button type="button" data-touch="use">Use</button><button type="button" data-touch="jump">Jump</button><button type="button" data-action="sprint" aria-pressed="false">Sprint</button><button type="button" data-action="sneak" aria-pressed="false">Sneak</button></div>
       </div>
-      <section id="chat" aria-label="Chat" hidden>
-        <ol id="chat-log"></ol>
-        <form id="chat-form" autocomplete="off" hidden>
-          <input id="chat-input" type="text" maxlength="256" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Chat message" placeholder="Enter to send, / for a command, Esc to close">
-          <div id="chat-actions">
-            <button id="chat-send" type="submit">Send</button>
-            <button id="chat-close" type="button">Close chat</button>
-          </div>
-          <output id="chat-note" role="status" aria-live="polite"></output>
-        </form>
-      </section>
-      <p id="script-status" role="status" hidden></p>
-      <p id="control-notice" role="status" hidden></p>
+      <section id="chat" aria-label="Chat" hidden><ol id="chat-log"></ol><form id="chat-form" autocomplete="off" hidden><label for="chat-input" class="chat-label">Server chat <span><kbd>Esc</kbd> to close</span></label><input id="chat-input" type="text" maxlength="256" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Chat message or slash command" placeholder="Message the server, or / for a command"><div id="chat-actions"><button id="chat-send" type="submit">Send message</button><button id="chat-close" type="button">Close chat</button></div><output id="chat-note" role="status" aria-live="polite"></output></form></section>
       <div id="control" hidden>
         <button id="take-control" type="button" hidden>Intervene</button>
-        <p id="play-hint" hidden>Play is unavailable while a container is open, a click is unconfirmed, or the server is still settling a carried stack. Wait a moment or open the inventory.</p>
+        <p id="play-hint" hidden>Play is unavailable while a container is open, a click is unconfirmed, or the server is settling a carried stack. Wait a moment or open the inventory.</p>
         <button id="play-keyboard" type="button" hidden>Play without mouse capture</button>
-        <div id="pause-menu" hidden>
-          <h2>Paused</h2>
-          <button id="resume-play" type="button">Resume play</button>
-          <button id="open-inventory" type="button">Open inventory</button>
-          <button id="resume-script" type="button" hidden>Resume script</button>
-          <button id="restart-script" type="button" hidden>Restart script from top</button>
-          <div id="restart-confirm" role="alertdialog" aria-label="Confirm restart" hidden>
-            <p>Restart the script from the top? Its progress is discarded.</p>
-            <button id="restart-yes" type="button">Restart script</button>
-            <button id="restart-no" type="button">Cancel</button>
-          </div>
-          <button class="return-script" type="button">Return to script</button>
-        </div>
-        <div id="inventory-panel" hidden>
-          <p id="inventory-hint" hidden>This container has not finished loading, so clicks are off. Press E to close it, then open it again.</p>
-          <div id="touch-inventory" role="group" aria-label="Touch slot action">
-            <button type="button" data-op="pickup" aria-pressed="true">Pick up or place</button>
-            <button type="button" data-op="split" aria-pressed="false">Split half</button>
-            <button type="button" data-op="quick" aria-pressed="false">Quick move</button>
-            <button type="button" data-op="swap" aria-pressed="false">Swap with hotbar</button>
-            <label for="touch-hotbar">Hotbar slot
-              <select id="touch-hotbar"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option></select>
-            </label>
-          </div>
-          <button id="close-inventory" type="button">Close inventory</button>
-          <div id="inventory"></div>
-          <div id="carried" class="slot" hidden></div>
-          <button class="return-script" type="button">Return to script</button>
-        </div>
+        <section id="pause-menu" aria-labelledby="pause-heading" hidden>
+          <h2 id="pause-heading">Play paused</h2>
+          <button id="resume-play" class="primary-button" type="button">Resume play <svg class="ui-icon" aria-hidden="true"><use href="#icon-arrow"/></svg></button>
+          <button id="open-inventory" type="button">Open inventory <kbd>E</kbd></button>
+          <button id="resume-script" type="button" hidden>Resume script at checkpoint</button>
+          <button class="return-script" type="button">Hand back control</button>
+          <p class="handback-help">Releases your controls. The script decides what happens next.</p>
+          <button id="restart-script" class="danger-button" type="button" hidden>Restart script from the top</button>
+          <div id="restart-confirm" role="alertdialog" aria-modal="true" aria-label="Confirm restart" hidden><strong>Start again from the top?</strong><p>The script’s current progress will be discarded. This is different from resuming at a checkpoint.</p><div><button id="restart-no" type="button">Keep current progress</button><button id="restart-yes" class="danger-button" type="button">Restart script</button></div></div>
+          <span class="pause-footnote"><kbd>Esc</kbd> Back to play</span>
+        </section>
+        <section id="inventory-panel" aria-labelledby="inventory-heading" hidden>
+          <header class="inventory-header"><h2 id="inventory-heading">Inventory</h2><button id="close-inventory" class="icon-button" type="button" aria-label="Close inventory"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"/></svg></button></header>
+          <p id="inventory-hint" role="status" hidden>This container has not finished loading, so clicks are off. Close it, then open it again.</p>
+          <div id="inventory"></div><output id="item-detail" aria-live="polite">Select an item to inspect it.</output><div id="carried" class="slot" hidden></div>
+          <footer class="inventory-footer"><span class="inventory-desktop-help"><kbd>E</kbd> Close <span class="inventory-mouse-help">· <kbd>Shift</kbd> Quick move</span></span><span class="inventory-touch-help">Tap a stack, then a slot. Hold to split.</span><button class="return-script" type="button">Hand back control</button></footer>
+        </section>
       </div>
     </div>
   </main>

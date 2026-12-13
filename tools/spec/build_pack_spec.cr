@@ -523,6 +523,44 @@ describe PackBuilder do
     end
   end
 
+  it "uses dry foliage tint only for tinted leaf litter without sharing other foliage cache entries" do
+    PackFixture.with do |f|
+      files = {
+        PackBuilder::ASSETS + "blockstates/leaf_litter.json"     => %({"variants":{"":{"model":"block/fixture_litter"}}}).to_slice,
+        PackBuilder::ASSETS + "models/block/fixture_litter.json" => %({"elements":[
+          {"from":[0,0,0],"to":[16,0,16],"faces":{
+            "up":{"texture":"block/fixture_vine","tintindex":0},
+            "down":{"texture":"block/fixture_vine"}}}]}).to_slice,
+        PackBuilder::ASSETS + "blockstates/lily_pad.json" => %({"variants":{"":{"model":"block/fixture_litter"}}}).to_slice,
+      }
+      client = f.client(extra: files)
+      {false, true}.each do |overlaid|
+        overlay = nil
+        if overlaid
+          art = {} of String => Bytes
+          f.art(art, "block/fixture_vine", 16, 16, {255_u8, 255_u8, 255_u8, 160_u8})
+          overlay = f.zip("dry-foliage.zip", art)
+        end
+        PackBuilder.build(client, f.path("pack"), overlay)
+        atlas = f.manifest("atlas")
+        sheet = f.image("pack/atlas.png")
+        alpha = overlaid ? 160_u8 : 255_u8
+        16.times do |offset|
+          litter = f.state(atlas, "leaf_litter", offset)
+          litter["model"].as_s.should eq "mesh"
+          f.sample(atlas, sheet, litter["faces"][0], 1, 1).should eq({163_u8, 114_u8, 67_u8, alpha})
+          f.sample(atlas, sheet, litter["faces"][1], 1, 1).should eq({255_u8, 255_u8, 255_u8, alpha})
+        end
+        vine = f.state(atlas, "vine")["faces"]
+        f.sample(atlas, sheet, vine[0], 1, 1).should eq({145_u8, 189_u8, 89_u8, alpha})
+        f.sample(atlas, sheet, vine[1], 1, 1).should eq({255_u8, 255_u8, 255_u8, alpha})
+        lily = f.state(atlas, "lily_pad")["faces"]
+        2.times { |face| f.sample(atlas, sheet, lily[face], 1, 1).should eq({32_u8, 128_u8, 48_u8, alpha}) }
+        FileUtils.rm_r(f.path("pack"))
+      end
+    end
+  end
+
   it "uses blue water tint only for tinted native cauldron content" do
     PackFixture.with do |f|
       files = {

@@ -99,6 +99,16 @@ test("item icons: strict names and in-range tiles, otherwise ignored without los
   assert.equal(parseManifest({ ...manifest, columns: 32, rows: 32 }).columns, 32);
 });
 
+test("only v5 uses the dry leaf litter item tile on the ground", async () => {
+  const json = { ...manifest, itemIcons: { leaf_litter: 1 }, registry: { max: 7, blocks: [[0, 'air'], [5, 'leaf_litter'], [7, 'oak_leaves']] },
+    faces: [Array(6).fill(0)], blocks: [[5, 1, 0], [6, 1, 0], [7, 1, 0]] };
+  for (const packVersion of ['v5', 'v6', undefined]) {
+    const atlas = await loadAtlas({ ...deps({ json }), packVersion });
+    for (const state of [5, 6]) assert.deepEqual(atlas.tilesFor(state), Array(6).fill(packVersion === 'v5' ? 1 : 0));
+    assert.deepEqual(atlas.tilesFor(7), Array(6).fill(0));
+  }
+});
+
 test("loaded atlas exposes item icons", async () => {
   const atlas = await loadAtlas(deps({ json: { ...manifest, itemIcons: { stick: 1 } } }));
   assert.equal(atlas.itemIcons.get("stick"), 1);

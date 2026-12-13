@@ -6,7 +6,6 @@ import { InventoryView } from "./viewer-inventory.js";
 import { ViewerHud, ViewerTutorial, drawItemIcon, heldLabel, itemLabel } from "./viewer-hud.js";
 import type { TutorialCue } from "./viewer-hud.js";
 import type { Hud } from "./wire.js";
-import type { ClickOp } from "./inventory.js";
 import { ViewerChat } from "./chat.js";
 import { TouchSurface, type Hold } from "./touch.js";
 import { ViewerTerrain } from "./viewer-terrain.js";
@@ -16,8 +15,11 @@ import { loadTexturePack, ProtocolPack, texturePackStatus, type PackLoadState, t
 import { ViewerDebug } from "./viewer-debug.js";
 import { bindPairingForm } from "./pairing.js";
 import { minecraftVersionList, packMismatchLabel, type Protocol } from "./protocol.js";
+import { PlayView } from "./play-view.js";
+import { ViewerShell } from "./viewer-shell.js";
 
-const canvas = document.querySelector("canvas")!;
+const shell = new ViewerShell();
+const canvas = document.querySelector<HTMLCanvasElement>(".viewport > canvas")!;
 const form = document.querySelector("form")!;
 const input = document.querySelector<HTMLInputElement>("#secret")!;
 const remember = document.querySelector<HTMLInputElement>("#remember")!;
@@ -48,22 +50,8 @@ const cueRoot = document.querySelector<HTMLElement>("#cue")!;
 const cueIcon = cueRoot.querySelector<HTMLCanvasElement>(".icon")!;
 const cueHeading = document.querySelector<HTMLElement>("#cue-heading")!;
 const cueText = document.querySelector<HTMLElement>("#cue-text")!;
-const controlRoot = document.querySelector<HTMLElement>("#control")!;
-const takeButton = document.querySelector<HTMLButtonElement>("#take-control")!;
-const pauseMenu = document.querySelector<HTMLElement>("#pause-menu")!;
-const resumeButton = document.querySelector<HTMLButtonElement>("#resume-play")!;
-const returnButtons = [...document.querySelectorAll<HTMLButtonElement>(".return-script")];
-const controlNotice = document.querySelector<HTMLElement>("#control-notice")!;
+const playView = new PlayView();
 const inventoryRoot = document.querySelector<HTMLElement>("#inventory")!;
-const inventoryPanel = document.querySelector<HTMLElement>("#inventory-panel")!;
-const playHint = document.querySelector<HTMLElement>("#play-hint")!;
-const keyboardButton = document.querySelector<HTMLButtonElement>("#play-keyboard")!;
-const resumeScriptButton = document.querySelector<HTMLButtonElement>("#resume-script")!;
-const restartButton = document.querySelector<HTMLButtonElement>("#restart-script")!;
-const restartConfirm = document.querySelector<HTMLElement>("#restart-confirm")!;
-const restartYes = document.querySelector<HTMLButtonElement>("#restart-yes")!;
-const restartNo = document.querySelector<HTMLButtonElement>("#restart-no")!;
-const scriptStatus = document.querySelector<HTMLElement>("#script-status")!;
 const inventoryHint = document.querySelector<HTMLElement>("#inventory-hint")!;
 const carried = document.querySelector<HTMLElement>("#carried")!;
 
@@ -142,8 +130,6 @@ const touchThumb = document.querySelector<HTMLElement>("#touch-thumb")!;
 const touchLook = document.querySelector<HTMLElement>("#touch-look")!;
 const touchSprint = document.querySelector<HTMLButtonElement>('#touch [data-action="sprint"]')!;
 const touchSneak = document.querySelector<HTMLButtonElement>('#touch [data-action="sneak"]')!;
-const touchOps = [...document.querySelectorAll<HTMLButtonElement>("#touch-inventory [data-op]")];
-const touchHotbar = document.querySelector<HTMLSelectElement>("#touch-hotbar")!;
 const chatClose = document.querySelector<HTMLButtonElement>("#chat-close")!;
 
 const labels: Record<FeedStatus, string> = {
@@ -166,6 +152,7 @@ const terrain = new ViewerTerrain(air => {
   const renderer: TerrainRenderer = new TerrainRenderer(canvas, {
     airStateIds: air,
     onStatus(status) {
+      shell.renderer(status === "ready");
       rendererStatus.hidden = status === "ready";
       rendererStatus.value = status === "lost" ? "WebGL2 context lost. Waiting for recovery…" : "WebGL2 unavailable";
     },
@@ -178,14 +165,20 @@ const terrain = new ViewerTerrain(air => {
       syncTextureStatus();
       syncMiningMeter();
     },
-  });
+  }, () => shell.frame());
   active = renderer;
   if (loadedAtlas) renderer.setAtlas(loadedAtlas);
   syncTextureStatus();
   return renderer;
 }, renderer => entitySink = createEntitySink(renderer as TerrainRenderer, texturePack?.entities ?? null));
+let heldTimer: number | undefined;
 const hud = new ViewerHud({
   show(state) {
+    if (!state || !shownHud || state.selected !== shownHud.selected || state.slots[state.selected]?.item !== shownHud.slots[shownHud.selected]?.item) {
+      window.clearTimeout(heldTimer);
+      hudHeld.classList.toggle("held-visible", !!state);
+      if (state) heldTimer = window.setTimeout(() => hudHeld.classList.remove("held-visible"), 1800);
+    }
     shownHud = state;
     control.showHotbar(state?.selected ?? null);
     syncIcons(state);
@@ -261,31 +254,15 @@ function cancelTouch() {
 }
 const inventoryView = new InventoryView(inventoryRoot, carried, inventoryHint, {
   click: (op, slot, button) => control.inventoryClick(op, slot, button),
-});
+}, undefined, document.querySelector("#item-detail"));
 const control = new ViewerControl({
   state(view) {
-    const granted = view.mode !== "view";
-    controlRoot.hidden = !granted || view.mode === "play";
-    takeButton.hidden = view.mode !== "idle";
-    takeButton.textContent = view.label;
-    takeButton.disabled = resumeButton.disabled = keyboardButton.disabled = !view.canPlay;
-    playHint.hidden = view.canPlay || (view.mode !== "pause" && view.mode !== "idle");
-    pauseMenu.hidden = view.mode !== "pause";
-    keyboardButton.hidden = !view.denied || (view.mode !== "idle" && view.mode !== "pause");
+    playView.show(view);
     setChatOpen(view.chatOpen, view.chatSeed);
     if (view.chatOpen) chatNote.value = view.chatNote;
     if (view.mode === "play" && !view.chatOpen && document.activeElement instanceof HTMLElement && document.activeElement !== document.body) document.activeElement.blur();
-    inventoryPanel.hidden = view.mode !== "inventory";
-    for (const button of returnButtons) button.disabled = !view.canReturn;
-    resumeScriptButton.hidden = !view.canResume;
-    restartButton.hidden = !view.canRestart;
-    if (!view.canRestart || view.mode !== "pause") restartConfirm.hidden = true;
-    controlNotice.hidden = view.notice === "";
-    controlNotice.textContent = view.notice;
-    scriptStatus.hidden = !granted || view.checkpoint === "none";
-    scriptStatus.textContent = view.checkpoint === "pending"
-      ? "Intervention requested. The script is running to its checkpoint."
-      : "Script paused at its checkpoint.";
+    shell.setMode(playView.pauseVisible ? "pause" : view.mode, view.checkpoint, view.playConfirmed);
+    terrain.setManual(view.mode === "play");
     document.body.dataset.controlMode = view.mode;
     document.body.classList.toggle("playing", view.mode === "play");
     touchRoot.hidden = view.mode !== "play" || view.chatOpen;
@@ -333,8 +310,10 @@ const debug = new ViewerDebug(
     viewport: () => ({ width: canvas.width, height: canvas.height, ratio: window.devicePixelRatio || 1 }),
   },
 );
+let connected = false;
 const feed = new ViewerFeed({
   apply(batch) {
+    shell.world(batch.status === "ready" ? batch.epoch : null);
     if (batch.status === "ready") packs.select(batch.protocol);
     if (batch.status === "pack_mismatch") mismatch = batch;
     terrain.apply(batch);
@@ -345,6 +324,7 @@ const feed = new ViewerFeed({
     debug.apply(batch);
   },
   reset() {
+    shell.world(null);
     terrain.reset();
     hud.reset();
     chat.reset();
@@ -367,7 +347,11 @@ const feed = new ViewerFeed({
     feedStatus.value = status === "pack_mismatch" && mismatch ? packMismatchLabel(mismatch.protocol, mismatch.packProtocol) : labels[status];
     const attached = status !== "detached" && status !== "expired" && status !== "offline" && status !== "rejected";
     if (attached && panel.contains(document.activeElement) && document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    if (status === "loading" && connected) feedStatus.value = "Connection interrupted. Reconnecting…";
+    if (status === "ready") connected = true;
+    if (!attached || status === "pairing") connected = false;
     panel.hidden = attached;
+    shell.status(status, attached, feedStatus.value);
     feedStatus.hidden = status === "ready";
     if (!attached) control.reset();
     if (!attached || status === "pairing") packs.detach();
@@ -376,7 +360,7 @@ const feed = new ViewerFeed({
 });
 
 const pairing = bindPairingForm(form, input, remember, secret => feed.attach(secret), () => {
-  feedStatus.value = "Enter the 64-character hexadecimal pairing secret.";
+  shell.pairError("Enter the 64-character hexadecimal pairing secret.");
 });
 
 document.addEventListener("pointerdown", event => {
@@ -460,16 +444,7 @@ hudRoot.querySelector("#hud-slots")!.addEventListener("click", event => {
   const index = hudSlots.indexOf((event.target as HTMLElement).closest<HTMLElement>("li")!);
   if (touchMode && index >= 0) control.touchSlot(index);
 });
-function chooseOp() {
-  const pressed = touchOps.find(button => button.getAttribute("aria-pressed") === "true");
-  inventoryView.setTouchOp((pressed?.dataset.op ?? "pickup") as ClickOp, Number(touchHotbar.value) - 1);
-}
-for (const button of touchOps) button.addEventListener("click", () => {
-  for (const other of touchOps) other.setAttribute("aria-pressed", String(other === button));
-  chooseOp();
-});
-touchHotbar.addEventListener("change", chooseOp);
-document.querySelector("#close-inventory")!.addEventListener("click", () => control.keyDown("KeyE", false));
+playView.bind(control, () => touchMode);
 chatClose.addEventListener("click", () => control.closeChat());
 
 function setChatOpen(open: boolean, seed = "") {
@@ -507,34 +482,22 @@ chatInput.addEventListener("keydown", event => {
     event.preventDefault();
   }
 });
-chatInput.addEventListener("blur", () => {
-  if (control.chatOpen) setTimeout(() => { if (control.chatOpen && document.activeElement !== chatInput) chatInput.focus(); }, 0);
+chatForm.addEventListener("focusout", () => {
+  if (control.chatOpen) setTimeout(() => {
+    if (control.chatOpen && !chatForm.contains(document.activeElement)) chatInput.focus();
+  }, 0);
 });
-
-takeButton.addEventListener("click", () => touchMode ? control.playWithoutCapture() : control.intervene());
-document.querySelector<HTMLButtonElement>("#open-inventory")!.addEventListener("click", () => control.keyDown("KeyE", false));
-keyboardButton.addEventListener("click", () => control.playWithoutCapture());
-resumeButton.addEventListener("click", () => touchMode ? control.playWithoutCapture() : control.resumePlay());
-resumeScriptButton.addEventListener("click", () => control.resumeScript());
-restartButton.addEventListener("click", () => {
-  restartConfirm.hidden = false;
-  restartNo.focus();
+chatForm.addEventListener("keydown", event => {
+  event.stopPropagation();
+  if (event.code === "Escape" && !event.repeat) control.closeChat();
 });
-restartNo.addEventListener("click", () => {
-  restartConfirm.hidden = true;
-  restartButton.focus();
-});
-restartYes.addEventListener("click", () => {
-  restartConfirm.hidden = true;
-  control.restartScript();
-});
-for (const button of returnButtons) button.addEventListener("click", () => control.returnToScript());
 
 document.addEventListener("pointerlockchange", () => control.lockChanged(document.pointerLockElement === canvas));
 document.addEventListener("pointerlockerror", () => control.lockDenied());
 const CTRL_PLAY_KEYS = new Set(["ControlLeft", "KeyW", "KeyA", "KeyS", "KeyD", "Space", "ShiftLeft", "ShiftRight"]);
 document.addEventListener("keydown", event => {
-  if (event.metaKey || event.altKey || (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]"))) return;
+  if (shell.handleKey(event)) return;
+  if (event.metaKey || event.altKey || (event.code !== "F3" && event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]"))) return;
   if (event.ctrlKey && !(control.mode === "play" && CTRL_PLAY_KEYS.has(event.code))) return;
   const digit = /^Digit([1-9])$/.exec(event.code);
   if (digit && control.mode === "inventory") {
@@ -576,6 +539,7 @@ function updateVisibility() {
     control.focusLost();
     cancelTouch();
   }
+  if (document.visibilityState === "visible") terrain.snapCamera();
   feed.setHidden(document.visibilityState === "hidden");
 }
 

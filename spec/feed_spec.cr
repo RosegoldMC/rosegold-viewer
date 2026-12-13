@@ -145,6 +145,30 @@ private record ViewerFrame, header : JSON::Any, data : Bytes do
   def state(index : Int32) : UInt16
     IO::ByteFormat::LittleEndian.decode(UInt16, data[index * 2, 2])
   end
+
+  def sections : Array(ViewerFrame)
+    result = header["section"]? ? [self] : [] of ViewerFrame
+    offset = header["section"]?.try(&.["kind"].as_s) == "states" ? 8192 : 0
+    header["sections"]?.try &.as_a.each do |section|
+      bytes = Bytes.empty
+      case section["kind"].as_s
+      when "states"
+        bytes = data[offset, 8192]
+        offset += 8192
+      when "runs"
+        output = IO::Memory.new
+        section["runs"].as_i.times do
+          count = IO::ByteFormat::LittleEndian.decode(UInt16, data[offset, 2])
+          count.times { output.write(data[offset + 2, 2]) }
+          offset += 4
+        end
+        bytes = output.to_slice
+        section = JSON.parse(%({"position":#{section["position"].to_json},"kind":"states"}))
+      end
+      result << ViewerFrame.new(JSON.parse(%({"section":#{section.to_json}})), bytes)
+    end
+    result
+  end
 end
 
 private def viewer_frame(bytes : Bytes) : ViewerFrame
@@ -711,8 +735,9 @@ describe RosegoldViewer::Feed do
     feed.pull(first.epoch, first.seq).should be_nil
     feed.advance
     next_frame = viewer_frame(feed, first)
-    next_frame.position.should eq([0, 0, 0])
-    next_frame.kind.should eq("air")
+    first.sections[1].position.should eq([0, 0, 0])
+    first.sections[1].kind.should eq("air")
+    next_frame.sections.first.position.should_not eq([0, 0, 0])
   end
 
   it "keeps fluid-only sections and replaces populated sections with known air or unknown" do
@@ -730,19 +755,23 @@ describe RosegoldViewer::Feed do
     frame.state(0).should eq(water)
 
     client.receive(Rosegold::Clientbound::ChunkData.new(viewer_chunk(world, 0, 0)))
-    feed.advance
-    frame = viewer_frame(feed, frame)
+    2.times do
+      feed.advance
+      frame = viewer_frame(feed, frame)
+      break if frame.position == [0, 0, 0]
+    end
     frame.position.should eq([0, 0, 0])
     frame.kind.should eq("air")
     frame.data.should be_empty
 
     client.receive(Rosegold::Clientbound::UnloadChunk.new(0, 0))
-    feed.advance
-    frame = viewer_frame(feed, frame)
-    feed.advance
-    frame = viewer_frame(feed, frame)
-    frame.position.should eq([0, 0, 0])
-    frame.kind.should eq("unloaded")
+    2.times do
+      feed.advance
+      frame = viewer_frame(feed, frame)
+      break if frame.sections.any? { |section| section.position == [0, 0, 0] }
+    end
+    section = frame.sections.find! { |candidate| candidate.position == [0, 0, 0] }
+    section.kind.should eq("unloaded")
     frame.data.should be_empty
   end
 
@@ -778,22 +807,22 @@ describe RosegoldViewer::Feed do
     feed.bind(bot)
     feed.attach
     frame = viewer_frame(feed)
-    positions = [frame.position]
-    124.times do
+    positions = frame.sections.map(&.position)
+    while positions.size < 405
       feed.advance
       frame = viewer_frame(feed, frame)
-      positions << frame.position
+      positions.concat(frame.sections.map(&.position))
     end
     positions.first.should eq([0, 0, 0])
-    positions.uniq.size.should eq(125)
-    positions.all? { |position| position.all? { |axis| axis.abs <= 2 } }.should be_true
+    positions.uniq.size.should eq(405)
+    positions.all? { |p| p[0].abs <= 4 && p[1].abs <= 2 && p[2].abs <= 4 }.should be_true
     distances = positions.map { |position| position.sum { |axis| axis * axis } }
     distances.should eq(distances.sort)
 
     stone = viewer_state("stone")
     world.set_block_state(32, 32, 32, stone)
     repaired = false
-    250.times do
+    810.times do
       client.emit_event(Rosegold::Clientbound::BlockChange.new(Rosegold::Vec3i.new(0, 0, 0), stone))
       feed.advance
       frame = viewer_frame(feed, frame)
@@ -814,6 +843,31 @@ describe RosegoldViewer::Feed do
     viewer_frame(feed, updated).position.should eq([5, 0, 0])
   end
 
+  it "keeps baseline progressing without duplicates under continuous dirty edits" do
+    client = FeedSpecClient.new
+    client.player.feet = Rosegold::Vec3d.new(0, 0, 0)
+    bot = Rosegold::Bot.new(client)
+    bot.world.load_chunk(viewer_chunk(bot.world, 2, 2))
+    feed = SpecFeed.new
+    feed.bind(bot)
+    feed.attach
+    stone = viewer_state("stone")
+    frame = viewer_frame(feed)
+    seen = frame.sections.map(&.position).to_set
+    60.times do |i|
+      40.times do |j|
+        offset = (i * 40 + j) % 64
+        client.emit_event(Rosegold::Clientbound::BlockChange.new(Rosegold::Vec3i.new((offset % 4) * 16, (offset // 4 % 4) * 16, (offset // 16) * 16), stone))
+      end
+      feed.advance
+      frame = viewer_frame(feed, frame)
+      positions = frame.sections.map(&.position)
+      positions.uniq.size.should eq(positions.size)
+      positions.each { |position| seen.add(position) }
+    end
+    seen.count { |position| position.any?(&.<(0)) }.should be > 100
+  end
+
   it "continues rotating refresh after the window moves one section" do
     client = FeedSpecClient.new
     client.player.feet = Rosegold::Vec3d.new(0, 0, 0)
@@ -822,21 +876,99 @@ describe RosegoldViewer::Feed do
     feed.bind(bot)
     feed.attach
     frame = viewer_frame(feed)
-    125.times do
+    26.times do
       feed.advance
       frame = viewer_frame(feed, frame)
     end
     frame.position.should eq([0, 0, 0])
+    frame.header["sections"]?.should be_nil
 
     client.player.feet = Rosegold::Vec3d.new(16, 0, 0)
     client.emit_event(Rosegold::Event::Tick.new)
-    25.times do
+    positions = [] of Array(Int32)
+    3.times do
       feed.advance
       frame = viewer_frame(feed, frame)
-      frame.position[0].should eq(3)
+      positions.concat(frame.sections.map(&.position))
     end
+    positions.size.should eq(45)
+    positions.all? { |position| position[0] == 5 }.should be_true
+    refreshed = [] of Array(Int32)
+    3.times do
+      feed.advance
+      frame = viewer_frame(feed, frame)
+      frame.header["sections"]?.should be_nil
+      refreshed << frame.position
+    end
+    refreshed.uniq.size.should eq(3)
+    refreshed.all? { |p| (p[0] - 1).abs <= 4 && p[1].abs <= 2 && p[2].abs <= 4 }.should be_true
+  end
+
+  it "catches up compact populated sections within the cap, then returns to one idle sample" do
+    client = FeedSpecClient.new
+    client.player.feet = Rosegold::Vec3d::ORIGIN
+    bot = Rosegold::Bot.new(client)
+    world = bot.world
+    stone = viewer_state("stone")
+    (-1..1).each do |x|
+      (-1..1).each do |z|
+        world.load_chunk(viewer_chunk(world, x, z))
+        (-1..1).each { |y| world.set_block_state(x * 16 + 1, y * 16 + 2, z * 16 + 3, stone) }
+      end
+    end
+    feed = SpecFeed.new
+    feed.bind(bot)
+    feed.attach
+    bytes = feed.pull(0_u32, 0_u32).not_nil!
+    bytes.size.should be <= RosegoldViewer::Feed::MAX_BATCH
+    frame = viewer_frame(bytes)
+    frame.sections.size.should eq(16)
+    frame.sections.select(&.kind.==("states")).size.should be > 1
+    frame.sections.select(&.kind.==("states")).each do |section|
+      section.state((2 << 8) | (3 << 4) | 1).should eq(stone)
+      section.state(0).should eq(viewer_state("air"))
+    end
+    feed.pull(frame.epoch, frame.seq).should be_nil
+    client.receive_block(Rosegold::Vec3i.new(17, 2, 19), viewer_state("water"))
     feed.advance
-    viewer_frame(feed, frame).position.should eq([0, 0, 0])
+    frame = viewer_frame(feed, frame)
+    frame.position.should eq([1, 0, 1])
+    frame.state((2 << 8) | (3 << 4) | 1).should eq(viewer_state("water"))
+    30.times do
+      feed.advance
+      bytes = feed.pull(frame.epoch, frame.seq).not_nil!
+      bytes.size.should be <= RosegoldViewer::Feed::MAX_BATCH
+      frame = viewer_frame(bytes)
+    end
+    frame.header["sections"]?.should be_nil
+    feed.pull(frame.epoch, frame.seq).should be_nil
+  end
+
+  it "leaves an incompressible section pending when it cannot fit beside the primary section" do
+    client = FeedSpecClient.new
+    client.player.feet = Rosegold::Vec3d::ORIGIN
+    bot = Rosegold::Bot.new(client)
+    world = bot.world
+    stone = viewer_state("stone")
+    water = viewer_state("water")
+    {-1, 0}.each do |x|
+      chunk = viewer_chunk(world, x, 0)
+      world.load_chunk(chunk)
+      section = chunk.sections[-(world.min_y >> 4)]
+      4096_u32.times { |i| section.set_block_state(i, i.even? ? stone : water) }
+    end
+    feed = SpecFeed.new
+    feed.bind(bot)
+    feed.attach
+    first = viewer_frame(feed)
+    first.position.should eq([0, 0, 0])
+    first.header["sections"]?.should be_nil
+    feed.advance
+    second = viewer_frame(feed, first)
+    second.position.should eq([-1, 0, 0])
+    second.state(0).should eq(stone)
+    second.state(1).should eq(water)
+    feed.failure.should be_nil
   end
 
   it "invalidates cursors on lost responses and reattachment without bypassing copy pacing" do

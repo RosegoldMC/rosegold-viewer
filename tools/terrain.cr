@@ -344,7 +344,8 @@ module PackBuilder::Terrain
             name = reference.lchop("@")
             water = block.name == "water_cauldron" && name == "block/water_still" && reference.starts_with?("@")
             power = block.name == "redstone_wire" && name.in?("block/redstone_dust_dot", "block/redstone_dust_line0", "block/redstone_dust_line1") ? props["power"].to_i : nil
-            key = {reference, power || (water ? -3 : tint ? -2 : -1)}
+            dry_foliage = block.name == "leaf_litter" && reference.starts_with?("@")
+            key = {reference, power || (dry_foliage ? -4 : water ? -3 : tint ? -2 : -1)}
             image = textures.fetch(key) do
               tile = sprite(assets, name, true, overlay_only: true) if layered
               texture_overrides << key if tile
@@ -357,6 +358,8 @@ module PackBuilder::Terrain
                 red = power == 0 ? 0.3 : power / 25.0 + 0.4
                 green = Math.max(0.0, (power / 15.0) ** 2 * 0.7 - 0.5)
                 tile = Rules.multiply(tile, {(red * 255).to_u8, (green * 255).to_u8, 0_u8, 255_u8})
+              elsif tile && dry_foliage
+                tile = Rules.multiply(tile, {163_u8, 114_u8, 67_u8, 255_u8})
               elsif tile && reference.starts_with?("@")
                 tile = foliage(tile)
               end

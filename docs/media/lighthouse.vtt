@@ -1,19 +1,25 @@
 WEBVTT
 
-00:00:00.000 --> 00:00:02.700
-The bot looks along the pier toward a lighthouse.
+00:00:00.000 --> 00:00:03.267 line:68%
+The bot places gold on the first post.
 
-00:00:02.700 --> 00:00:04.200
-Intervene pauses the script. Touch controls appear.
+00:00:03.267 --> 00:00:06.067 line:68%
+Tap Intervene. Push the stick up to walk.
 
-00:00:04.200 --> 00:00:06.600 line:12%
+00:00:06.067 --> 00:00:07.667 line:68%
+Swipe to aim at the next post.
+
+00:00:07.667 --> 00:00:09.867 line:68%
+Select gold and tap Use to place it.
+
+00:00:09.867 --> 00:00:12.333 line:15%
 In Inventory, hold 16 red blocks to pick up 8.
 
-00:00:06.600 --> 00:00:08.500 line:12%
-Tap the last hotbar slot. Both stacks now have 8.
+00:00:12.333 --> 00:00:13.533 line:15%
+Tap the last slot.
 
-00:00:08.500 --> 00:00:10.400
-Pause, then tap Resume script at checkpoint.
+00:00:13.533 --> 00:00:15.733 line:18%
+Pause and resume the script at its checkpoint.
 
-00:00:10.400 --> 00:00:13.000
-Watching returns. The script turns the bot back.
+00:00:15.733 --> 00:00:19.500 line:68%
+The same bot walks on and builds the last lamp.

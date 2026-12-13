@@ -2,31 +2,20 @@
 
 **Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.**
 
-Mount a textured web viewer on a running [Rosegold](https://github.com/RosegoldMC/rosegold.cr) bot. The bot can start headless. Open a browser later to see the terrain it loaded, its hotbar, and nearby entities. If the script permits it, take control from a keyboard or touchscreen and hand the same connection back to the script.
+Watch your [Rosegold](https://github.com/RosegoldMC/rosegold.cr) bot from a browser. If your script allows it, take over from your phone or keyboard, then let the script pick up where it left off on the same connection.
 
-The viewer supports Minecraft Java 26.1 (protocol 775), 26.2 (protocol 776), 26.3 (protocol 777), and 26.4 (protocol 778).
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/lighthouse.png">
+  <img src="docs/media/lighthouse.gif" width="854" height="480" alt="The bot looks across a pier toward a lighthouse. The operator taps Intervene, splits 16 red blocks into two stacks of 8, and resumes the script. The bot starts looking around again.">
+</picture>
 
-## See it run
+[Watch with captions (13 seconds)](https://rosegoldmc.github.io/rosegold-viewer/#demo) · [Get started](https://rosegoldmc.github.io/rosegold-viewer/getting-started.html) · [Phone access](https://rosegoldmc.github.io/rosegold-viewer/private-access.html) · [Controls](https://rosegoldmc.github.io/rosegold-viewer/controls.html)
 
-A script walks to a placement surface, places a cyan wool block, and hands control to an operator and back. The clip was recorded on a local vanilla server, in a desktop browser emulating a phone. It does not show a physical device or any public or shared control.
+The viewer compiles into your bot. Start it headless and open the browser whenever you want. Pairing starts read-only. In the demo, **Intervene** pauses the script at a checkpoint. Hold a stack to pick up half, tap the last hotbar slot, then choose **Pause** and **Resume script at checkpoint**.
 
-[![Poster for the demo: a phone-sized browser view with touch controls over a sand path, a cow and a cyan wool block, with a hotbar at the bottom.](docs/media/mobile-demo-poster.png)](docs/media/mobile-demo.mp4)
+Recorded with Rosegold Viewer 0.9.0 on a local Survival server using an original texture pack and emulated touch input. The circles mark taps and holds. The clip is edited for timing.
 
-[Watch the video (MP4, 12 s)](docs/media/mobile-demo.mp4) · [Download the English captions (VTT)](docs/media/mobile-demo.vtt)
-
-Captioned in English: the script walks up to the placement surface and places a cyan wool block. Intervene becomes available at the checkpoint, the script pauses and touch controls appear. The touch stick moves the bot and a swipe turns the camera. 11 cyan wool blocks remain. Pause shows Resume script, manual control ends and the script keeps walking. One cut skips the inventory loading screen.
-
-![Desktop browser view of a flat world at night looking down a sand path toward a target block between two cyan blocks, with an Intervene button at the top and health, hunger and a hotbar at the bottom.](docs/media/desktop-observer.png)
-
-The demo shows the previous interface. Open **View** while watching to hide the HUD, recent chat, or tips. The browser remembers your choices. The HUD comes back when you take control.
-
-In the inventory, tap a stack and then tap where you want it. Hold a stack to pick up half, or hold a slot while carrying a stack to put down 1 item. On desktop, click to pick up or place, right-click to split or place 1, and Shift-click to quick move. Hover over a slot and press 1 through 9 to swap it with a hotbar slot.
-
-## Not affiliated with Minecraft
-
-**Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.**
-
-The code and documentation here are MIT licensed. The gameplay imagery above and the textures the viewer downloads are Minecraft content that belongs to its owners and is not covered by that license. Minecraft textures © Mojang. The oCd option uses "re-OCD pack v1.21.7" by disco and Sanhoshi. See the [official Minecraft usage guidelines](https://www.minecraft.net/en-us/usage-guidelines).
+Supports Minecraft Java 26.1 (protocol 775), 26.2 (776), 26.3 (777), and 26.4 (778).
 
 ## Mount it on a bot
 
@@ -75,7 +64,7 @@ Scripts on the [rosegold-civmc](https://github.com/RosegoldMC/civmc.cr) facade d
 
 ## Where the textures come from
 
-The viewer is textured out of the box. The browser downloads the pack for the bot's Minecraft version from [rosegold-viewer-packs](https://github.com/RosegoldMC/rosegold-viewer-packs) on jsDelivr, checks every file against a SHA-256 hash pinned in this shard, and keeps it in its cache for later visits. Nothing is downloaded by the bot, and nothing is embedded in the binary.
+The viewer is textured out of the box. The browser downloads the pack for the bot's Minecraft version from [rosegold-viewer-packs](https://github.com/RosegoldMC/rosegold-viewer-packs) on jsDelivr, checks every file against a SHA-256 hash pinned in this shard, and keeps it in its cache for later visits. The browser app is embedded in the bot binary, but the textures aren't. You don't need Node to run the bot.
 
 Pick the art with `textures:`. `:vanilla` (the default) is Minecraft's own textures; `:ocd` is the "re-OCD pack v1.21.7" by disco and Sanhoshi layered over them:
 
@@ -97,7 +86,9 @@ export VIEWER_PACK="$PWD/viewer-pack"
 
 Then pass `pack_directory: ENV["VIEWER_PACK"]?` to `Host.new` or `RosegoldViewer.mount`. `pack_directory` points to the **prepared textures**, not a ZIP file. Leave off `--resource-pack` to use textures from the client JAR alone. Choose a new output directory; the importer won't overwrite an existing pack. A local pack must match the bot's Minecraft version.
 
-Node isn't needed on the bot: the browser app is compiled into the Crystal binary.
+## Credits
+
+The MIT license covers the code and documentation, not third-party game content or downloaded textures. Minecraft textures © Mojang. The oCd option uses "re-OCD pack v1.21.7" by disco and Sanhoshi. See the [official Minecraft usage guidelines](https://www.minecraft.net/en-us/usage-guidelines).
 
 ## Archived captures
 

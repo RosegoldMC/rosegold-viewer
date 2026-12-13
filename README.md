@@ -4,13 +4,15 @@
 
 Watch your [Rosegold](https://github.com/RosegoldMC/rosegold.cr) bot from a browser. If your script allows it, take over from your phone or keyboard, then let the script pick up where it left off on the same connection.
 
-![The bot looks across a pier toward a lighthouse. The operator taps Intervene, splits 16 red blocks into two stacks of 8, and resumes the script. The bot starts looking around again.](docs/media/lighthouse.gif)
+![The bot builds the first lamp on a pier. The operator takes over, walks with the touch stick, swipes to aim, and places the second lamp. After an inventory split, the script resumes and builds the last lamp.](docs/media/lighthouse.gif)
 
-[Watch with captions (13 seconds)](https://rosegoldmc.github.io/rosegold-viewer/#demo) · [Get started](https://rosegoldmc.github.io/rosegold-viewer/getting-started.html) · [Phone access](https://rosegoldmc.github.io/rosegold-viewer/private-access.html) · [Controls](https://rosegoldmc.github.io/rosegold-viewer/controls.html)
+[Watch with captions (20 seconds)](https://rosegoldmc.github.io/rosegold-viewer/#demo) · [Get started](https://rosegoldmc.github.io/rosegold-viewer/getting-started.html) · [Phone access](https://rosegoldmc.github.io/rosegold-viewer/private-access.html) · [Controls](https://rosegoldmc.github.io/rosegold-viewer/controls.html)
 
-The viewer compiles into your bot. Start it headless and open the browser whenever you want. Pairing starts read-only. In the demo, **Intervene** pauses the script at a checkpoint. Hold a stack to pick up half, tap the last hotbar slot, then choose **Pause** and **Resume script at checkpoint**.
+The script builds the first and last lamps. The one in the middle is placed by hand. Tap **Intervene** to pause the script at a checkpoint, then **Pause** → **Resume script at checkpoint** to hand it back.
 
-Recorded with Rosegold Viewer 0.9.0 on a local Survival server using an original texture pack and emulated touch input. The circles mark taps and holds. The clip is edited for timing.
+Recorded with Rosegold Viewer 0.9.0 on a local Survival server with original textures and emulated touch input. We added the **BOT** and **TOUCH** labels, marked the gestures, and edited the timing.
+
+The viewer compiles into your bot. Start it headless and open the browser whenever you want. Pairing starts read-only.
 
 Supports Minecraft Java 26.1 (protocol 775), 26.2 (776), 26.3 (777), and 26.4 (778).
 

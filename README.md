@@ -4,10 +4,7 @@
 
 Watch your [Rosegold](https://github.com/RosegoldMC/rosegold.cr) bot from a browser. If your script allows it, take over from your phone or keyboard, then let the script pick up where it left off on the same connection.
 
-<picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/lighthouse.png">
-  <img src="docs/media/lighthouse.gif" width="854" height="480" alt="The bot looks across a pier toward a lighthouse. The operator taps Intervene, splits 16 red blocks into two stacks of 8, and resumes the script. The bot starts looking around again.">
-</picture>
+![The bot looks across a pier toward a lighthouse. The operator taps Intervene, splits 16 red blocks into two stacks of 8, and resumes the script. The bot starts looking around again.](docs/media/lighthouse.gif)
 
 [Watch with captions (13 seconds)](https://rosegoldmc.github.io/rosegold-viewer/#demo) · [Get started](https://rosegoldmc.github.io/rosegold-viewer/getting-started.html) · [Phone access](https://rosegoldmc.github.io/rosegold-viewer/private-access.html) · [Controls](https://rosegoldmc.github.io/rosegold-viewer/controls.html)
 

@@ -14,7 +14,7 @@ Recorded with Rosegold Viewer 0.9.0 on a local Survival server with original tex
 
 The viewer compiles into your bot. Start it headless and open the browser whenever you want. Pairing starts read-only.
 
-Supports Minecraft Java 26.1 (protocol 775), 26.2 (776), 26.3 (777), and 26.4 (778).
+Supports Minecraft Java 26.1 (protocol 775), 26.2 (776), 26.3 (777), 26.4 (778), and 26.4.1 (779).
 
 ## Mount it on a bot
 
